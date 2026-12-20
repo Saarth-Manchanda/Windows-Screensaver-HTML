@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HTML Screensavers</title>
+<style>
+  body { margin:0; min-height:100vh; background:#0b0d12; color:#e8eaf0; font-family:system-ui,sans-serif;
+         display:flex; flex-direction:column; align-items:center; justify-content:center; gap:18px; text-align:center; }
+  a.card { display:block; width:min(720px,92vw); position:relative; border-radius:14px; overflow:hidden; border:1px solid #fff3; }
+  a.card img { width:100%; display:block; aspect-ratio:16/10; object-fit:cover; transition:opacity .4s; }
+  a.card span { position:absolute; left:0; right:0; bottom:0; padding:30px 16px 14px; color:#fff;
+                background:linear-gradient(transparent,#000d); font-weight:600; text-align:left; }
+  button { background:#fff1; color:inherit; border:1px solid #fff3; border-radius:50%; width:42px; height:42px; font-size:1.2rem; cursor:pointer; }
+  p { color:#8b91a1; margin:0; }
+</style>
+</head>
+<body>
+  <h1>HTML Screensavers</h1>
+  <p>Click a screensaver to run it live</p>
+  <a class="card" id="card" target="_blank"><img id="img" alt=""><span id="name"></span></a>
+  <div><button id="prev">‹</button> <button id="next">›</button></div>
+  <p><a style="color:#ffb84d" href="https://github.com/Saarth-Manchanda/Windows-Screensaver-HTML">GitHub</a></p>
+<script>
+const list = [
+  ["Interactive Vertical Rods", "rods_fullscreen.html", "screenshots/rods_fullscreen.png"],
+  ["Word Stream", "Word stream clean.html", "screenshots/word-stream.png"],
+  ["Developer Excuses", "developer_excuses_screensaver.html", "screenshots/developer-excuses.png"],
+  ["Icon Grid", "icons.html", "screenshots/icons.png"],
+  ["Maze Clock", "maze_clock_screensaver.html", "screenshots/maze-clock.png"],
+  ["Improved Maze Clock", "improved maze.html", "screenshots/improved-maze.png"],
+  ["Word Clock (Circle)", "word-clock-circle.html", "screenshots/word-clock-circle.png"],
+  ["Word Clock (Grid)", "word-clock.html", "screenshots/word-clock.png"],
+];
+let i = 0, t;
+function show(d) {
+  i = (i + d + list.length) % list.length;
+  const [name, file, img] = list[i];
+  document.getElementById("img").src = img;
+  document.getElementById("name").textContent = name;
+  document.getElementById("card").href = encodeURI(file);
+  clearInterval(t); t = setInterval(() => show(1), 4000);
+}
+prev.onclick = () => show(-1);
+next.onclick = () => show(1);
+show(0);
+</script>
+</body>
+</html>
