@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Developer Excuses</title>
+    <!-- Tailwind CSS for clean layout utilities -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Pure minimalist macOS Developer Excuses aesthetic */
+        :root {
+            --bg-color: #ffffff;
+            --text-color: #1a1a1a;
+            --cursor-color: #1a1a1a;
+            --hint-color: rgba(26, 26, 26, 0.25);
+        }
+
+        body.dark-mode {
+            --bg-color: #121212;
+            --text-color: #e5e5e5;
+            --cursor-color: #e5e5e5;
+            --hint-color: rgba(229, 229, 229, 0.25);
+        }
+
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            background-color: var(--bg-color);
+            color: var(--text-color);
+            font-family: 'Courier New', Courier, 'Lucida Console', Monaco, monospace;
+            transition: background-color 0.4s ease, color 0.4s ease;
+            overflow: hidden;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        /* Centered quote display with classic Courier rendering */
+        #quote-display {
+            font-family: 'Courier New', Courier, monospace;
+            font-weight: 600;
+            letter-spacing: -0.02em;
+            line-height: 1.55;
+            word-break: break-word;
+        }
+
+        /* Crisp thin terminal-style blinking cursor */
+        .cursor {
+            display: inline-block;
+            width: 2px;
+            height: 1.15em;
+            background-color: var(--cursor-color);
+            vertical-align: text-bottom;
+            margin-left: 2px;
+            transition: background-color 0.4s ease;
+        }
+
+        .cursor.blinking {
+            animation: blink 1s step-end infinite;
+        }
+
+        @keyframes blink {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0; }
+        }
+
+        /* Ultra-subtle unobtrusive hint that fades out quickly */
+        #subtle-hint {
+            color: var(--hint-color);
+            transition: opacity 1.2s ease, color 0.4s ease;
+        }
+    </style>
+</head>
+<body class="flex items-center justify-center w-screen h-screen cursor-pointer" id="screensaver-canvas">
+
+    <!-- Main Centered Container -->
+    <main class="w-full max-w-4xl px-8 sm:px-12 md:px-16 text-center">
+        <h1 id="quote-display" class="text-lg sm:text-xl md:text-2xl lg:text-[26px] inline">
+            <span id="typed-text"></span><span id="cursor" class="cursor blinking"></span>
+        </h1>
+    </main>
+
+    <!-- Ultra-subtle initial hint that disappears after a few seconds -->
+    <div id="subtle-hint" class="fixed bottom-6 left-0 right-0 text-center text-xs tracking-wide pointer-events-none opacity-100">
+        click or space for next &middot; D for dark mode
+    </div>
+
+    <script>
+        /**
+         * Curated collection of classic developer excuses.
+         * Starts strictly with the exact quote from the reference screensaver.
+         */
+        const DEVELOPER_EXCUSES = [
+            "Our code quality is no worse than anyone else in the industry",
+            "It works on my machine",
+            "That's a hardware problem",
+            "Nobody told me there was a deadline",
+            "It must be a browser caching issue",
+            "The client must have changed the requirements",
+            "I haven't touched that module in weeks",
+            "That's not a bug, it's an undocumented feature",
+            "It worked yesterday",
+            "You must have the wrong version",
+            "There's currently a problem with our hosting company",
+            "Someone must have changed my code",
+            "I didn't anticipate that I would make any errors",
+            "That was literally a one in a million error",
+            "We didn't have time to QA that feature",
+            "It's a DNS propagation issue",
+            "The third-party API must be down",
+            "I thought I fixed that in the last sprint",
+            "My code is compiling",
+            "The tests were passing locally",
+            "It's probably a race condition in production",
+            "You're holding it wrong",
+            "That's legacy code, nobody knows how it works",
+            "We need to rewrite the whole thing in Rust",
+            "I was told not to worry about edge cases",
+            "The database must be under heavy load right now",
+            "Have you tried clearing your cookies and hard refreshing?",
+            "It's a known issue with that operating system",
+            "I didn't receive your email about that change",
+            "The staging environment doesn't match production",
+            "That's outside the scope of the original ticket",
+            "Actually, that's how the framework is designed to behave",
+            "A cosmic ray probably flipped a bit in memory",
+            "I'm waiting on DevOps to update the environment variables",
+            "The documentation was completely outdated",
+            "It only happens when Mercury is in retrograde",
+            "That feature wasn't part of the MVP",
+            "I left a TODO comment there for a reason",
+            "The garbage collector must have paused at the exact wrong moment",
+            "We can fix that in a hotfix tomorrow",
+            "It's an intermittent network glitch",
+            "The user must have clicked the button too fast",
+            "I assumed someone else was handling validation",
+            "It works fine when nobody is using it",
+            "That's a firewall configuration issue",
+            "The linter didn't catch it",
+            "I was following the architecture diagram you sent",
+            "There's a memory leak in the vendor library",
+            "We'll address that technical debt in Q3",
+            "It's just a visual glitch on high-DPI screens",
+            "That wasn't in the Jira ticket",
+            "I can't reproduce it, so it must be fixed",
+            "It must be a timezone conversion issue",
+            "The CDN must still be serving the old bundle",
+            "Somebody force-pushed to main",
+            "That's a known limitation of the browser engine",
+            "It worked fine during the demo",
+            "The SSL certificate probably expired",
+            "I was just about to refactor that exact function",
+            "It's an edge case nobody will ever hit in real life",
+            "The regex worked on Regex101",
+            "We're waiting on a response from their support team",
+            "That's actually a feature requested by marketing",
+            "It's probably an off-by-one error somewhere",
+            "The container must have run out of memory",
+            "I didn't merge that PR yet",
+            "You need to restart your machine for the update to take effect",
+            "That's a floating-point precision issue",
+            "The mock data worked fine",
+            "It's too risky to deploy a fix on a Friday"
+        ];
+
+        /**
+         * QWERTY keyboard adjacency map for realistic human typos.
+         * Keys map to neighboring keys on a standard US QWERTY layout.
+         */
+        const KEYBOARD_NEIGHBORS = {
+            'a': ['q', 'w', 's', 'z'],
+            'b': ['v', 'g', 'h', 'n'],
+            'c': ['x', 'd', 'f', 'v'],
+            'd': ['s', 'e', 'r', 'f', 'c', 'x'],
+            'e': ['w', 's', 'd', 'r'],
+            'f': ['d', 'r', 't', 'g', 'v', 'c'],
+            'g': ['f', 't', 'y', 'h', 'b', 'v'],
+            'h': ['g', 'y', 'u', 'j', 'n', 'b'],
+            'i': ['u', 'j', 'k', 'o'],
+            'j': ['h', 'u', 'i', 'k', 'm', 'n'],
+            'k': ['j', 'i', 'o', 'l', 'm'],
+            'l': ['k', 'o', 'p'],
+            'm': ['n', 'j', 'k'],
+            'n': ['b', 'h', 'j', 'm'],
+            'o': ['i', 'k', 'l', 'p'],
+            'p': ['o', 'l'],
+            'q': ['w', 'a'],
+            'r': ['e', 'd', 'f', 't'],
+            's': ['a', 'w', 'e', 'd', 'x', 'z'],
+            't': ['r', 'f', 'g', 'y'],
+            'u': ['y', 'h', 'j', 'i'],
+            'v': ['c', 'f', 'g', 'b'],
+            'w': ['q', 'a', 's', 'e'],
+            'x': ['z', 's', 'd', 'c'],
+            'y': ['t', 'g', 'h', 'u'],
+            'z': ['a', 's', 'x']
+        };
+
+        // DOM references
+        const typedTextEl = document.getElementById('typed-text');
+        const cursorEl = document.getElementById('cursor');
+        const hintEl = document.getElementById('subtle-hint');
+
+        // Typewriter engine state
+        let currentQuoteIndex = 0;
+        let usedIndices = new Set([0]);
+        let activeTimer = null;
+        let animationSessionId = 0; // Used to cleanly cancel in-flight async loops on skip
+
+        /**
+         * Utility: Returns a promise that resolves after `ms` milliseconds,
+         * aborting cleanly if the session ID changes (e.g., user skipped).
+         */
+        function sleep(ms, sessionId) {
+            return new Promise((resolve, reject) => {
+                activeTimer = setTimeout(() => {
+                    if (sessionId !== animationSessionId) {
+                        reject(new Error('SESSION_ABORTED'));
+                    } else {
+                        resolve();
+                    }
+                }, ms);
+            });
+        }
+
+        /**
+         * Utility: Generates a random integer between min and max (inclusive).
+         */
+        function randomInt(min, max) {
+            return Math.floor(Math.random() * (max - min + 1)) + min;
+        }
+
+        /**
+         * Picks the next non-repeating random quote index.
+         * Resets history once all quotes have been displayed.
+         */
+        function getNextQuoteIndex() {
+            if (usedIndices.size >= DEVELOPER_EXCUSES.length) {
+                usedIndices.clear();
+                usedIndices.add(currentQuoteIndex); // Avoid immediate repeat across cycles
+            }
+
+            let nextIndex;
+            do {
+                nextIndex = Math.floor(Math.random() * DEVELOPER_EXCUSES.length);
+            } while (usedIndices.has(nextIndex));
+
+            usedIndices.add(nextIndex);
+            currentQuoteIndex = nextIndex;
+            return nextIndex;
+        }
+
+        /**
+         * Generates a realistic adjacent-key typo character matching the case of the intended char.
+         */
+        function getRealisticTypoChar(intendedChar) {
+            const lower = intendedChar.toLowerCase();
+            const neighbors = KEYBOARD_NEIGHBORS[lower];
+            if (!neighbors || neighbors.length === 0) {
+                return intendedChar;
+            }
+            const randomNeighbor = neighbors[Math.floor(Math.random() * neighbors.length)];
+            return intendedChar === intendedChar.toUpperCase()
+                ? randomNeighbor.toUpperCase()
+                : randomNeighbor;
+        }
+
+        /**
+         * Updates the DOM text and sets cursor blinking state.
+         */
+        function renderText(text, isIdle = false) {
+            typedTextEl.textContent = text;
+            if (isIdle) {
+                cursorEl.classList.add('blinking');
+            } else {
+                cursorEl.classList.remove('blinking');
+            }
+        }
+
+        /**
+         * Main Typewriter Animation Loop for a single quote:
+         * 1. Types character by character with realistic speed variation & punctuation pauses.
+         * 2. Periodically injects 1 to 3 adjacent-key typos, pauses to "notice", and backspaces them.
+         * 3. Guarantees the final rendered quote has zero mistakes.
+         * 4. Pauses so the user can read the quote, then swiftly backspaces it before moving to the next.
+         */
+        async function playQuoteSequence(quote, sessionId) {
+            let currentText = '';
+            let charIndex = 0;
+            let charsSinceLastTypo = 0;
+
+            try {
+                // Ensure cursor blinks briefly before typing begins
+                renderText('', true);
+                await sleep(randomInt(450, 750), sessionId);
+
+                while (charIndex < quote.length) {
+                    const targetChar = quote[charIndex];
+                    const isAlphabetic = /^[a-zA-Z]$/.test(targetChar);
+
+                    // Decide whether to make a realistic human typo (approx 11% chance on letters,
+                    // spaced out by at least 5 characters, and not on the very first or last character)
+                    const shouldMakeTypo =
+                        isAlphabetic &&
+                        charIndex > 1 &&
+                        charIndex < quote.length - 2 &&
+                        charsSinceLastTypo >= 5 &&
+                        Math.random() < 0.11;
+
+                    if (shouldMakeTypo) {
+                        charsSinceLastTypo = 0;
+                        // Determine how many wrong characters get typed before noticing (1 to 3)
+                        const remainingChars = quote.length - charIndex;
+                        const mistakeLength = Math.min(randomInt(1, 3), remainingChars);
+                        let mistypedChunk = '';
+
+                        // Type the wrong character(s)
+                        for (let m = 0; m < mistakeLength; m++) {
+                            const origChar = quote[charIndex + m];
+                            const wrongChar = /^[a-zA-Z]$/.test(origChar)
+                                ? getRealisticTypoChar(origChar)
+                                : origChar;
+
+                            // Ensure at least the first character in the mistake chunk is genuinely wrong
+                            if (m === 0 && wrongChar === origChar) {
+                                mistypedChunk += origChar === 'e' ? 'r' : 'e';
+                            } else {
+                                mistypedChunk += wrongChar;
+                            }
+
+                            renderText(currentText + mistypedChunk, false);
+                            await sleep(randomInt(45, 95), sessionId);
+                        }
+
+                        // Human reaction pause: noticing the typo
+                        renderText(currentText + mistypedChunk, true);
+                        await sleep(randomInt(260, 480), sessionId);
+
+                        // Backspace each mistyped character one by one
+                        for (let b = mistypedChunk.length - 1; b >= 0; b--) {
+                            mistypedChunk = mistypedChunk.slice(0, b);
+                            renderText(currentText + mistypedChunk, false);
+                            await sleep(randomInt(55, 95), sessionId);
+                        }
+
+                        // Brief pause before resuming accurate typing
+                        await sleep(randomInt(90, 170), sessionId);
+                    }
+
+                    // Type the accurate character
+                    currentText += targetChar;
+                    charIndex++;
+                    charsSinceLastTypo++;
+                    renderText(currentText, false);
+
+                    // Natural human typing cadence
+                    let delay = randomInt(38, 92);
+
+                    if (targetChar === ' ') {
+                        // Slight word-boundary hesitation
+                        delay += randomInt(25, 75);
+                    } else if (targetChar === ',' || targetChar === ';') {
+                        // Clause pause
+                        delay += randomInt(120, 210);
+                    } else if (targetChar === '.' || targetChar === '?' || targetChar === '!') {
+                        // End-of-sentence pause
+                        delay += randomInt(180, 300);
+                    } else if (Math.random() < 0.08) {
+                        // Occasional micro-thought pause mid-word
+                        delay += randomInt(80, 150);
+                    }
+
+                    await sleep(delay, sessionId);
+                }
+
+                // Quote is completely and accurately typed: pause so user can read it
+                renderText(currentText, true);
+                await sleep(3600, sessionId);
+
+                // Smoothly backspace the quote to clear the screen for the next excuse
+                while (currentText.length > 0) {
+                    // Rapid hold-backspace feel
+                    currentText = currentText.slice(0, -1);
+                    renderText(currentText, false);
+                    await sleep(randomInt(16, 28), sessionId);
+                }
+
+                // Queue next quote
+                const nextIdx = getNextQuoteIndex();
+                playQuoteSequence(DEVELOPER_EXCUSES[nextIdx], sessionId);
+
+            } catch (err) {
+                // Clean exit when user triggers a manual skip
+                if (err.message !== 'SESSION_ABORTED') {
+                    console.error('Typewriter error:', err);
+                }
+            }
+        }
+
+        /**
+         * Immediately advances to the next random excuse.
+         */
+        function skipToNextQuote() {
+            if (activeTimer) {
+                clearTimeout(activeTimer);
+            }
+            animationSessionId++;
+            const nextIdx = getNextQuoteIndex();
+            playQuoteSequence(DEVELOPER_EXCUSES[nextIdx], animationSessionId);
+        }
+
+        /**
+         * Toggles subtle dark mode ('D' key).
+         */
+        function toggleDarkMode() {
+            document.body.classList.toggle('dark-mode');
+        }
+
+        // Event Listeners for unobtrusive interaction
+        document.getElementById('screensaver-canvas').addEventListener('click', () => {
+            skipToNextQuote();
+        });
+
+        document.addEventListener('keydown', (e) => {
+            if (e.code === 'Space' || e.key === ' ') {
+                e.preventDefault();
+                skipToNextQuote();
+            } else if (e.key === 'd' || e.key === 'D') {
+                toggleDarkMode();
+            }
+        });
+
+        // Fade out the subtle hint after 5 seconds so the screensaver stays pure and uncluttered
+        setTimeout(() => {
+            if (hintEl) {
+                hintEl.style.opacity = '0';
+            }
+        }, 5000);
+
+        // Start the screensaver immediately with the exact primary quote on load
+        window.addEventListener('DOMContentLoaded', () => {
+            playQuoteSequence(DEVELOPER_EXCUSES[0], animationSessionId);
+        });
+    </script>
+</body>
+</html>

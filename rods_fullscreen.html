@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Interactive Vertical Rods Screensaver</title>
+    <style>
+        /* Ensure full-screen viewport without scrollbars, zero gradients, and hidden cursor */
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #18181a;
+            font-family: system-ui, -apple-system, sans-serif;
+            user-select: none;
+            -webkit-user-select: none;
+            cursor: none;
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            cursor: none;
+        }
+
+        /* Flat, gradient-free status pill that auto-hides */
+        .ui-hint {
+            position: fixed;
+            bottom: 24px;
+            left: 50%;
+            transform: translateX(-50%);
+            padding: 8px 16px;
+            border-radius: 4px;
+            background-color: #222225;
+            border: 1px solid #343438;
+            color: #a1a1aa;
+            font-size: 11px;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            pointer-events: none;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            transition: opacity 1.2s ease-in-out;
+        }
+
+        .hint-dot {
+            width: 6px;
+            height: 6px;
+            background-color: #ffd000;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Main Full-Screen Canvas -->
+    <canvas id="screensaverCanvas"></canvas>
+
+    <!-- Subtle, flat status pill that auto-hides -->
+    <div id="hintOverlay" class="ui-hint">
+        <span class="hint-dot"></span>
+        <span>Move cursor to glow &bull; Click for burst</span>
+    </div>
+
+    <script>
+        /**
+         * Ultra-Lightweight Interactive Vertical Rods Screensaver
+         * Uses zero gradients, zero shadowBlur, and integer-snapped flat fillRect calls
+         * for locked 60+ FPS performance across any screen resolution.
+         */
+        window.onload = function () {
+            const canvas = document.getElementById('screensaverCanvas');
+            const ctx = canvas.getContext('2d', { alpha: false });
+            const hintOverlay = document.getElementById('hintOverlay');
+
+            // Configuration parameters
+            const CONFIG = {
+                bgColor: '#18181a',
+                baseColorStr: 'rgb(46, 46, 50)', // #2e2e32
+                baseRGB: { r: 46, g: 46, b: 50 },
+
+                // Amber-to-Yellow filament spectrum
+                lowGlowRGB: { r: 255, g: 174, b: 0 },   // #ffae00
+                highGlowRGB: { r: 255, g: 224, b: 71 }, // #ffe047
+
+                // Elongated, blocky rectangular rod dimensions
+                rodWidth: 7,
+                rodHeight: 78,
+                gapX: 22,
+                gapY: 18,
+
+                // Ambient random glow behavior
+                ambientSpawnChance: 0.045,
+                maxConcurrentAmbient: 45,
+
+                // Cursor proximity interaction
+                cursorRadius: 180,
+                cursorSmoothing: 0.22,
+                inactivityTimeoutMs: 30000, // 30 seconds inactivity before cursor glow dies down
+
+                // Click/Tap Burst parameters
+                burstMaxRadius: 270,
+                burstExpandSpeed: 16,      // Pixels per frame expansion
+                burstMinDuration: 150,     // ~2.5 seconds at 60fps
+                burstMaxDuration: 240      // ~4.0 seconds at 60fps
+            };
+
+            let width = 0;
+            let height = 0;
+            let dpr = 1;
+            let rods = [];
+            let activeAmbientCount = 0;
+            let resizeTimer = null;
+            let lastActivityTime = performance.now();
+
+            // Pointer coordinates
+            const pointer = {
+                x: -9999,
+                y: -9999,
+                active: false
+            };
+
+            // Active expanding click bursts
+            let bursts = [];
+
+            function recordActivity(x, y) {
+                lastActivityTime = performance.now();
+                if (typeof x === 'number' && typeof y === 'number') {
+                    pointer.x = x;
+                    pointer.y = y;
+                }
+                pointer.active = true;
+            }
+
+            /**
+             * Represents a single blocky vertical rod
+             */
+            class Rod {
+                constructor(x, y, w, h) {
+                    // Integer-snapped top-left coordinates for crisp subpixel-free fillRect
+                    this.left = Math.round(x - w * 0.5);
+                    this.top = Math.round(y - h * 0.5);
+                    this.cx = x;
+                    this.cy = y;
+                    this.w = w;
+                    this.h = h;
+
+                    // Ambient state ('idle' | 'sputter' | 'on' | 'dying')
+                    this.ambientBase = 0;
+                    this.ambientState = 'idle';
+                    this.stateTimer = 0;
+
+                    // Sustained Click Burst state ('idle' | 'sputter' | 'on' | 'dying')
+                    this.burstBase = 0;
+                    this.burstState = 'idle';
+                    this.burstTimer = 0;
+                    this.stateBurstDelay = 0;
+
+                    // Cursor proximity state
+                    this.cursorBase = 0;
+                    this.wasNearCursor = false;
+                    this.cursorSputter = 0;
+                    this.cursorDecayState = 'idle'; // 'idle' | 'active' | 'dying'
+                    this.cursorDecayTimer = 0;
+
+                    // Aging filament flicker state
+                    this.flicker = 1.0;
+                    this.dipTimer = 0;
+                    this.phase = Math.random() * 100;
+                }
+
+                /**
+                 * Starts an ambient random glow cycle
+                 */
+                igniteAmbient() {
+                    if (this.ambientState === 'idle') {
+                        this.ambientState = 'sputter';
+                        this.stateTimer = (Math.random() * 16 + 8) | 0;
+                        activeAmbientCount++;
+                    }
+                }
+
+                /**
+                 * Triggers a multi-second sustained glow when hit by a click/tap burst
+                 */
+                triggerBurst(strength) {
+                    // Add slight distance-based stagger so ignition feels organic
+                    const delay = ((1 - strength) * 8) | 0;
+                    this.burstState = 'sputter';
+                    this.stateBurstDelay = delay;
+                    // Hold bright for ~2.5 to 4 seconds before decaying
+                    const holdFrames = (CONFIG.burstMinDuration + Math.random() * (CONFIG.burstMaxDuration - CONFIG.burstMinDuration)) | 0;
+                    this.burstTimer = (holdFrames * (0.65 + 0.35 * strength)) | 0;
+                }
+
+                /**
+                 * Updates all glow channels and computes aging ballast flicker
+                 */
+                update(time, cursorRadSq, isCursorIdleExpired) {
+                    // 1. Ambient Random Glow State Machine
+                    if (this.ambientState !== 'idle') {
+                        if (this.ambientState === 'sputter') {
+                            this.stateTimer--;
+                            this.ambientBase = Math.random() < 0.4 ? (Math.random() * 0.75 + 0.2) : (this.ambientBase * 0.3);
+                            if (this.stateTimer <= 0) {
+                                this.ambientState = 'on';
+                                this.stateTimer = (Math.random() * 70 + 35) | 0;
+                                this.ambientBase = 1.0;
+                            }
+                        } else if (this.ambientState === 'on') {
+                            if (this.ambientBase < 1.0) this.ambientBase = Math.min(1.0, this.ambientBase + 0.08);
+                            this.stateTimer--;
+                            if (this.stateTimer <= 0) {
+                                this.ambientState = 'dying';
+                                this.stateTimer = (Math.random() * 18 + 8) | 0;
+                            }
+                        } else if (this.ambientState === 'dying') {
+                            this.stateTimer--;
+                            if (this.stateTimer > 0 && Math.random() < 0.25) {
+                                this.ambientBase = Math.random() * 0.55;
+                            } else {
+                                this.ambientBase -= 0.045;
+                            }
+                            if (this.ambientBase <= 0) {
+                                this.ambientBase = 0;
+                                this.ambientState = 'idle';
+                                if (activeAmbientCount > 0) activeAmbientCount--;
+                            }
+                        }
+                    }
+
+                    // 2. Sustained Click/Tap Burst State Machine
+                    if (this.burstState !== 'idle') {
+                        if (this.stateBurstDelay > 0) {
+                            this.stateBurstDelay--;
+                        } else if (this.burstState === 'sputter') {
+                            // Fast energetic ignition sputter
+                            this.burstBase = Math.random() < 0.65 ? (0.7 + Math.random() * 0.3) : 0.2;
+                            if (Math.random() < 0.22) {
+                                this.burstState = 'on';
+                                this.burstBase = 1.0;
+                            }
+                        } else if (this.burstState === 'on') {
+                            this.burstBase = 1.0;
+                            this.burstTimer--;
+                            if (this.burstTimer <= 0) {
+                                this.burstState = 'dying';
+                                this.burstTimer = (Math.random() * 26 + 14) | 0;
+                            }
+                        } else if (this.burstState === 'dying') {
+                            this.burstTimer--;
+                            // Erratic dying filament flashes before going dark
+                            if (this.burstTimer > 0 && Math.random() < 0.22) {
+                                this.burstBase = 0.25 + Math.random() * 0.55;
+                            } else {
+                                this.burstBase -= 0.032;
+                            }
+                            if (this.burstBase <= 0) {
+                                this.burstBase = 0;
+                                this.burstState = 'idle';
+                            }
+                        }
+                    }
+
+                    // 3. Cursor Proximity & 30-Second Inactivity Flicker Die-Down
+                    let targetCursor = 0;
+                    if (pointer.active && !isCursorIdleExpired) {
+                        const dx = this.cx - pointer.x;
+                        const dy = this.cy - pointer.y;
+                        const distSq = dx * dx + dy * dy;
+
+                        if (distSq < cursorRadSq) {
+                            const norm = 1 - (Math.sqrt(distSq) / CONFIG.cursorRadius);
+                            targetCursor = norm * norm * (3 - 2 * norm);
+
+                            if (!this.wasNearCursor && targetCursor > 0.15) {
+                                this.wasNearCursor = true;
+                                if (Math.random() < 0.6) {
+                                    this.cursorSputter = (Math.random() * 8 + 4) | 0;
+                                }
+                            }
+                        } else {
+                            this.wasNearCursor = false;
+                        }
+                    } else {
+                        this.wasNearCursor = false;
+                    }
+
+                    if (isCursorIdleExpired && this.cursorBase > 0) {
+                        if (this.cursorDecayState !== 'dying') {
+                            this.cursorDecayState = 'dying';
+                            this.cursorDecayTimer = ((Math.random() * 18 + 8) | 0) + ((Math.random() * 14) | 0);
+                            this.cursorSputter = 0;
+                        }
+                        this.cursorDecayTimer--;
+                        if (this.cursorDecayTimer > 0 && Math.random() < 0.25) {
+                            this.cursorBase = Math.random() * 0.55;
+                        } else {
+                            this.cursorBase -= 0.045;
+                        }
+                        if (this.cursorBase <= 0) {
+                            this.cursorBase = 0;
+                            this.cursorDecayState = 'idle';
+                        }
+                    } else if (pointer.active && !isCursorIdleExpired) {
+                        this.cursorDecayState = 'active';
+                        if (this.cursorSputter > 0) {
+                            this.cursorSputter--;
+                            const stutter = Math.random() < 0.45 ? 0.18 : 1.0;
+                            this.cursorBase += ((targetCursor * stutter) - this.cursorBase) * 0.45;
+                        } else if (targetCursor > 0 || this.cursorBase > 0) {
+                            this.cursorBase += (targetCursor - this.cursorBase) * CONFIG.cursorSmoothing;
+                            if (this.cursorBase < 0.005) this.cursorBase = 0;
+                        }
+                    } else if (this.cursorBase > 0) {
+                        this.cursorBase += (0 - this.cursorBase) * CONFIG.cursorSmoothing;
+                        if (this.cursorBase < 0.005) {
+                            this.cursorBase = 0;
+                            this.cursorDecayState = 'idle';
+                        }
+                    }
+
+                    // 4. Compute Aging Filament Flicker only when rod is lit
+                    const rawPeak = Math.max(this.ambientBase, this.burstBase, this.cursorBase);
+                    if (rawPeak > 0.005) {
+                        const isCursorDying = this.cursorDecayState === 'dying' && this.cursorBase >= this.ambientBase && this.cursorBase >= this.burstBase;
+                        if (this.dipTimer > 0) {
+                            this.dipTimer--;
+                            this.flicker = 0.28 + Math.random() * 0.25;
+                        } else if (Math.random() < (isCursorDying ? 0.06 : 0.016)) {
+                            this.dipTimer = (Math.random() * 4 + 2) | 0;
+                            this.flicker = 0.3;
+                        } else {
+                            const hum = Math.sin(time * 0.65 + this.phase) * 0.05;
+                            const jitter = (Math.random() - 0.5) * (isCursorDying ? 0.32 : 0.16);
+                            this.flicker = Math.max(0.18, Math.min(1.15, 0.94 + hum + jitter));
+                        }
+                    }
+                }
+
+                /**
+                 * Renders the rod using a single flat fillRect call (zero gradients, zero shadows)
+                 */
+                draw(ctx) {
+                    const rawPeak = Math.max(this.ambientBase, this.burstBase, this.cursorBase);
+
+                    if (rawPeak <= 0.005) {
+                        ctx.fillStyle = CONFIG.baseColorStr;
+                        ctx.fillRect(this.left, this.top, this.w, this.h);
+                        return;
+                    }
+
+                    const glow = Math.min(1.0, rawPeak * this.flicker);
+
+                    // Interpolate between warm amber (#ffae00) and bright yellow (#ffe047)
+                    const glowR = CONFIG.lowGlowRGB.r + (CONFIG.highGlowRGB.r - CONFIG.lowGlowRGB.r) * glow;
+                    const glowG = CONFIG.lowGlowRGB.g + (CONFIG.highGlowRGB.g - CONFIG.lowGlowRGB.g) * glow;
+                    const glowB = CONFIG.lowGlowRGB.b + (CONFIG.highGlowRGB.b - CONFIG.lowGlowRGB.b) * glow;
+
+                    // Blend from base resting grey (#2e2e32) to active yellow/amber
+                    const r = (CONFIG.baseRGB.r + (glowR - CONFIG.baseRGB.r) * glow) | 0;
+                    const g = (CONFIG.baseRGB.g + (glowG - CONFIG.baseRGB.g) * glow) | 0;
+                    const b = (CONFIG.baseRGB.b + (glowB - CONFIG.baseRGB.b) * glow) | 0;
+
+                    ctx.fillStyle = `rgb(${r},${g},${b})`;
+                    ctx.fillRect(this.left, this.top, this.w, this.h);
+                }
+            }
+
+            /**
+             * Builds the centered grid of elongated blocky vertical rods
+             */
+            function buildGrid() {
+                rods = [];
+                activeAmbientCount = 0;
+
+                const cellWidth = CONFIG.rodWidth + CONFIG.gapX;
+                const cellHeight = CONFIG.rodHeight + CONFIG.gapY;
+
+                // Overscan: extra rows/cols so the grid spills past every screen edge
+                const cols = Math.ceil(width / cellWidth) + 2;
+                const rows = Math.ceil(height / cellHeight) + 2;
+
+                const totalGridWidth = cols * cellWidth - CONFIG.gapX;
+                const totalGridHeight = rows * cellHeight - CONFIG.gapY;
+
+                const startX = (width - totalGridWidth) * 0.5 + CONFIG.rodWidth * 0.5;
+                const startY = (height - totalGridHeight) * 0.5 + CONFIG.rodHeight * 0.5;
+
+                for (let row = 0; row < rows; row++) {
+                    const y = startY + row * cellHeight;
+                    for (let col = 0; col < cols; col++) {
+                        const x = startX + col * cellWidth;
+                        rods.push(new Rod(x, y, CONFIG.rodWidth, CONFIG.rodHeight));
+                    }
+                }
+
+                // Pre-ignite a few random rods on startup
+                const initialCount = Math.min(16, (rods.length * 0.03) | 0);
+                for (let i = 0; i < initialCount; i++) {
+                    const candidate = rods[(Math.random() * rods.length) | 0];
+                    if (candidate) candidate.igniteAmbient();
+                }
+            }
+
+            /**
+             * Handles viewport resize with HiDPI crispness
+             */
+            function applyResize() {
+                dpr = Math.min(window.devicePixelRatio || 1, 2);
+                width = window.innerWidth;
+                height = window.innerHeight;
+
+                canvas.width = width * dpr;
+                canvas.height = height * dpr;
+                ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+                buildGrid();
+            }
+
+            function handleResizeDebounced() {
+                clearTimeout(resizeTimer);
+                resizeTimer = setTimeout(applyResize, 100);
+            }
+
+            /**
+             * Spawns a new expanding burst wave at (x, y)
+             */
+            function spawnBurst(x, y) {
+                bursts.push({
+                    x: x,
+                    y: y,
+                    prevRadius: 0,
+                    radius: 12,
+                    maxRadius: CONFIG.burstMaxRadius
+                });
+            }
+
+            /**
+             * Main 60+ FPS animation loop
+             */
+            let frameTime = 0;
+            const cursorRadSq = CONFIG.cursorRadius * CONFIG.cursorRadius;
+
+            function animate(now) {
+                frameTime++;
+                const isCursorIdleExpired = (now - lastActivityTime) > CONFIG.inactivityTimeoutMs;
+                if (isCursorIdleExpired) {
+                    pointer.active = false;
+                }
+
+                // Flat solid background clear
+                ctx.fillStyle = CONFIG.bgColor;
+                ctx.fillRect(0, 0, width, height);
+
+                // Randomly spawn new ambient glowing rods
+                if (rods.length > 0 && activeAmbientCount < CONFIG.maxConcurrentAmbient) {
+                    if (Math.random() < CONFIG.ambientSpawnChance) {
+                        const candidate = rods[(Math.random() * rods.length) | 0];
+                        if (candidate && candidate.ambientState === 'idle') {
+                            candidate.igniteAmbient();
+                        }
+                    }
+                }
+
+                // Advance active click bursts and ignite rods as the wavefront sweeps over them
+                for (let b = bursts.length - 1; b >= 0; b--) {
+                    const burst = bursts[b];
+                    const rMinSq = burst.prevRadius * burst.prevRadius;
+                    const rMaxSq = burst.radius * burst.radius;
+                    const maxRadSq = burst.maxRadius * burst.maxRadius;
+
+                    for (let i = 0; i < rods.length; i++) {
+                        const rod = rods[i];
+                        const dx = rod.cx - burst.x;
+                        const dy = rod.cy - burst.y;
+                        const distSq = dx * dx + dy * dy;
+
+                        if (distSq >= rMinSq && distSq <= rMaxSq && distSq <= maxRadSq) {
+                            const strength = 1 - (Math.sqrt(distSq) / burst.maxRadius);
+                            // Slight organic edge irregularity so burst perimeter feels natural
+                            if (strength > 0.15 || Math.random() < 0.65) {
+                                rod.triggerBurst(Math.max(0.2, strength));
+                            }
+                        }
+                    }
+
+                    burst.prevRadius = burst.radius;
+                    burst.radius += CONFIG.burstExpandSpeed;
+
+                    if (burst.prevRadius > burst.maxRadius) {
+                        bursts.splice(b, 1);
+                    }
+                }
+
+                // Update and draw all rods
+                for (let i = 0; i < rods.length; i++) {
+                    const rod = rods[i];
+                    rod.update(frameTime, cursorRadSq, isCursorIdleExpired);
+                    rod.draw(ctx);
+                }
+
+                requestAnimationFrame(animate);
+            }
+
+            // --- Event Listeners ---
+
+            window.addEventListener('resize', handleResizeDebounced);
+
+            window.addEventListener('mousemove', (e) => {
+                recordActivity(e.clientX, e.clientY);
+            });
+
+            window.addEventListener('mouseleave', () => {
+                pointer.active = false;
+            });
+
+            window.addEventListener('mousedown', (e) => {
+                recordActivity(e.clientX, e.clientY);
+                spawnBurst(e.clientX, e.clientY);
+            });
+
+            window.addEventListener('touchstart', (e) => {
+                if (e.touches.length > 0) {
+                    const t = e.touches[0];
+                    recordActivity(t.clientX, t.clientY);
+                    spawnBurst(t.clientX, t.clientY);
+                }
+            }, { passive: true });
+
+            window.addEventListener('touchmove', (e) => {
+                if (e.touches.length > 0) {
+                    const t = e.touches[0];
+                    recordActivity(t.clientX, t.clientY);
+                }
+            }, { passive: true });
+
+            window.addEventListener('touchend', () => {
+                pointer.active = false;
+            });
+
+            // Auto-hide status hint after 4 seconds
+            setTimeout(() => {
+                if (hintOverlay) hintOverlay.style.opacity = '0';
+            }, 4000);
+
+            // Start immediately
+            applyResize();
+            requestAnimationFrame(animate);
+        };
+    </script>
+</body>
+</html>

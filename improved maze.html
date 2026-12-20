@@ -1,0 +1,687 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Maze Clock Screensaver</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden; background-color: #000;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }
+    #screensaver-canvas { display: block; width: 100vw; height: 100vh; background-color: #000; image-rendering: pixelated; }
+    .hud-bar { transition: opacity 0.45s ease, transform 0.45s ease; }
+    .hud-hidden { opacity: 0; transform: translateY(12px); pointer-events: none; }
+  </style>
+</head>
+<body class="bg-black text-[#6A89A7]">
+  <canvas id="screensaver-canvas"></canvas>
+
+  <div id="hud-controls"
+    class="hud-bar fixed bottom-5 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 px-3.5 py-2 rounded-full bg-black/85 border border-[#6A89A7]/50 backdrop-blur-md shadow-lg shadow-black/80">
+    <button id="btn-pause" type="button" aria-label="Pause or resume screensaver"
+      class="px-3 py-1.5 rounded-full text-xs font-medium tracking-wide text-[#A8C0D6] hover:text-[#EBF2F7] hover:bg-[#6A89A7]/25 active:scale-95 transition cursor-pointer">Pause</button>
+    <span class="w-px h-4 bg-[#6A89A7]/35"></span>
+    <button id="btn-new" type="button" aria-label="Generate new maze"
+      class="px-3 py-1.5 rounded-full text-xs font-medium tracking-wide text-[#A8C0D6] hover:text-[#EBF2F7] hover:bg-[#6A89A7]/25 active:scale-95 transition cursor-pointer">New Maze</button>
+    <span class="w-px h-4 bg-[#6A89A7]/35"></span>
+    <button id="btn-fullscreen" type="button" aria-label="Toggle fullscreen"
+      class="px-3 py-1.5 rounded-full text-xs font-medium tracking-wide text-[#A8C0D6] hover:text-[#EBF2F7] hover:bg-[#6A89A7]/25 active:scale-95 transition cursor-pointer">Fullscreen</button>
+  </div>
+
+  <div id="status-toast"
+    class="fixed top-4 left-1/2 -translate-x-1/2 z-20 px-3.5 py-1.5 rounded-full text-xs font-medium bg-black/90 border border-[#6A89A7]/60 text-[#D6E2ED] opacity-0 pointer-events-none transition-opacity duration-300"></div>
+
+  <script>
+    (() => {
+      'use strict';
+
+      // =====================================================================
+      // Configuration (discrete, grid-snapped steps — pixel feel)
+      // =====================================================================
+      const CFG = {
+        targetCellSize: 22,
+        minCols: 18,
+        minRows: 12,
+        outerMargin: 14,
+        frameThickness: 5,
+        wallThickness: 3,
+
+        buildSps: 70,        // maze carving steps per second
+        solveSps: 50,        // solver steps per second
+        revealSps: 30,       // winning-path cells per second
+        glowLifeMs: 900,     // carved-cell glow (posterised into 3 steps)
+        preSolveMs: 350,
+        holdMs: 3800
+      };
+
+      // =====================================================================
+      // 5x7 bitmap font
+      // =====================================================================
+      const GLYPHS = {
+        '0': ['11111','10001','10001','10001','10001','10001','11111'],
+        '1': ['00100','01100','00100','00100','00100','00100','01110'],
+        '2': ['11111','00001','00001','11111','10000','10000','11111'],
+        '3': ['11111','00001','00001','11111','00001','00001','11111'],
+        '4': ['10001','10001','10001','11111','00001','00001','00001'],
+        '5': ['11111','10000','10000','11111','00001','00001','11111'],
+        '6': ['11111','10000','10000','11111','10001','10001','11111'],
+        '7': ['11111','00001','00010','00100','01000','01000','01000'],
+        '8': ['11111','10001','10001','11111','10001','10001','11111'],
+        '9': ['11111','10001','10001','11111','00001','00001','11111'],
+        ':': ['000','000','010','000','010','000','000']
+      };
+
+      // =====================================================================
+      // Helpers
+      // =====================================================================
+      const hsl = (h, s, l) => `hsl(${((Math.round(h) % 360) + 360) % 360},${s}%,${l}%)`;
+
+      // =====================================================================
+      // DOM + State
+      // =====================================================================
+      const canvas = document.getElementById('screensaver-canvas');
+      const ctx = canvas.getContext('2d', { alpha: false });
+      const hudControls = document.getElementById('hud-controls');
+      const btnPause = document.getElementById('btn-pause');
+      const btnNew = document.getElementById('btn-new');
+      const btnFullscreen = document.getElementById('btn-fullscreen');
+      const statusToast = document.getElementById('status-toast');
+
+      const S = {
+        width: 0, height: 0, dpr: 1,
+        cols: 0, rows: 0, cs: CFG.targetCellSize,
+        ox: 0, oy: 0, gw: 0, gh: 0,
+        cells: [],
+        reserved: null,
+        clockRect: null,
+
+        t: 0,
+        hue: 212,
+        phase: 'BUILDING', // BUILDING | PRE_SOLVE | SOLVING | REVEAL | HOLD
+        timer: 0,
+        acc: 0,
+        paused: false,
+
+        stack: [],
+        recent: [],
+        visitedCount: 0,
+        openCount: 1,
+
+        walk: [], walkBack: [], walkIdx: 0,
+        solution: [], solIdx: 0,
+
+        lastTs: 0,
+        hudTimer: null,
+        toastTimer: null
+      };
+
+      // =====================================================================
+      // UI utilities
+      // =====================================================================
+      function showToast(msg) {
+        statusToast.textContent = msg;
+        statusToast.classList.remove('opacity-0');
+        clearTimeout(S.toastTimer);
+        S.toastTimer = setTimeout(() => statusToast.classList.add('opacity-0'), 1600);
+      }
+
+      function wakeHud() {
+        hudControls.classList.remove('hud-hidden');
+        clearTimeout(S.hudTimer);
+        S.hudTimer = setTimeout(() => {
+          if (!S.paused) hudControls.classList.add('hud-hidden');
+        }, 3000);
+      }
+
+      function timeString() {
+        const now = new Date();
+        const h = now.getHours() % 12 || 12;
+        return `${String(h).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      }
+
+      const idx = (c, r) => r * S.cols + c;
+
+      function isReserved(c, r) {
+        const rr = S.reserved;
+        return !!rr && c >= rr.c0 && c <= rr.c1 && r >= rr.r0 && r <= rr.r1;
+      }
+
+      // =====================================================================
+      // Layout
+      // =====================================================================
+      function computeLayout() {
+        S.width = window.innerWidth;
+        S.height = window.innerHeight;
+        S.dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+        canvas.width = Math.max(1, Math.floor(S.width * S.dpr));
+        canvas.height = Math.max(1, Math.floor(S.height * S.dpr));
+        ctx.setTransform(S.dpr, 0, 0, S.dpr, 0, 0);
+        ctx.imageSmoothingEnabled = false;
+
+        const pad = CFG.outerMargin + CFG.frameThickness + 4;
+        const availW = Math.max(240, S.width - pad * 2);
+        const availH = Math.max(180, S.height - pad * 2);
+
+        const rawCols = Math.max(CFG.minCols, Math.floor(availW / CFG.targetCellSize));
+        const rawRows = Math.max(CFG.minRows, Math.floor(availH / CFG.targetCellSize));
+        const cellW = Math.floor(availW / rawCols);
+        const cellH = Math.floor(availH / rawRows);
+        S.cs = Math.max(12, Math.min(cellW, cellH));
+
+        S.cols = Math.max(CFG.minCols, Math.floor(availW / S.cs));
+        S.rows = Math.max(CFG.minRows, Math.floor(availH / S.cs));
+        S.gw = S.cols * S.cs;
+        S.gh = S.rows * S.cs;
+        S.ox = Math.floor((S.width - S.gw) / 2);
+        S.oy = Math.floor((S.height - S.gh) / 2);
+
+        const clockCols = Math.min(11, Math.max(7, Math.floor(S.cols * 0.28)));
+        const clockRows = Math.min(5, Math.max(3, Math.floor(S.rows * 0.24)));
+        const c1 = S.cols - 2;
+        const c0 = Math.max(2, c1 - clockCols + 1);
+        const r0 = 2;
+        const r1 = Math.min(S.rows - 3, r0 + clockRows - 1);
+        S.reserved = { c0, r0, c1, r1 };
+
+        const boxPad = Math.max(3, Math.floor(S.cs * 0.14));
+        S.clockRect = {
+          x: S.ox + c0 * S.cs + boxPad,
+          y: S.oy + r0 * S.cs + boxPad,
+          w: (c1 - c0 + 1) * S.cs - boxPad * 2,
+          h: (r1 - r0 + 1) * S.cs - boxPad * 2
+        };
+      }
+
+      // =====================================================================
+      // Maze generation (iterative DFS backtracker)
+      // =====================================================================
+      function createMaze() {
+        computeLayout();
+
+        S.cells = new Array(S.cols * S.rows);
+        let open = 0;
+        for (let r = 0; r < S.rows; r++) {
+          for (let c = 0; c < S.cols; c++) {
+            const reserved = isReserved(c, r);
+            if (!reserved) open++;
+            S.cells[idx(c, r)] = {
+              c, r, reserved, visited: false, visitedAt: -1e9,
+              walls: { top: true, right: true, bottom: true, left: true }
+            };
+          }
+        }
+        S.openCount = open;
+
+        const start = S.cells[idx(0, 0)];
+        start.visited = true;
+        start.visitedAt = S.t;
+        S.stack = [start];
+        S.recent = [start];
+        S.visitedCount = 1;
+        S.acc = 0;
+
+        S.walk = []; S.walkBack = []; S.walkIdx = 0;
+        S.solution = []; S.solIdx = 0;
+        S.phase = 'BUILDING';
+        S.timer = 0;
+      }
+
+      const DIRS = [
+        { dc: 0, dr: -1, dir: 'top', opp: 'bottom' },
+        { dc: 1, dr: 0, dir: 'right', opp: 'left' },
+        { dc: 0, dr: 1, dir: 'bottom', opp: 'top' },
+        { dc: -1, dr: 0, dir: 'left', opp: 'right' }
+      ];
+
+      function unvisitedNeighbors(cell) {
+        const out = [];
+        for (const d of DIRS) {
+          const nc = cell.c + d.dc, nr = cell.r + d.dr;
+          if (nc < 0 || nc >= S.cols || nr < 0 || nr >= S.rows) continue;
+          const nb = S.cells[idx(nc, nr)];
+          if (!nb.visited && !nb.reserved) out.push({ nb, dir: d.dir, opp: d.opp });
+        }
+        return out;
+      }
+
+      function stepMaze() {
+        if (S.stack.length === 0) {
+          ensureFullConnectivity();
+          S.phase = 'PRE_SOLVE';
+          S.timer = 0;
+          return;
+        }
+        const cur = S.stack[S.stack.length - 1];
+        const options = unvisitedNeighbors(cur);
+        if (options.length > 0) {
+          const pick = options[Math.floor(Math.random() * options.length)];
+          cur.walls[pick.dir] = false;
+          pick.nb.walls[pick.opp] = false;
+          pick.nb.visited = true;
+          pick.nb.visitedAt = S.t;
+          S.recent.push(pick.nb);
+          S.visitedCount++;
+          S.stack.push(pick.nb);
+        } else {
+          S.stack.pop();
+        }
+      }
+
+      function ensureFullConnectivity() {
+        for (const cell of S.cells) {
+          if (cell.reserved || cell.visited) continue;
+          for (const d of DIRS) {
+            const nc = cell.c + d.dc, nr = cell.r + d.dr;
+            if (nc < 0 || nc >= S.cols || nr < 0 || nr >= S.rows) continue;
+            const nb = S.cells[idx(nc, nr)];
+            if (!nb.reserved && nb.visited) {
+              cell.walls[d.dir] = false;
+              nb.walls[d.opp] = false;
+              cell.visited = true;
+              break;
+            }
+          }
+        }
+      }
+
+      // =====================================================================
+      // Solver: randomized DFS recorded as a step-by-step walk
+      // =====================================================================
+      function computeSolution() {
+        let start = null;
+        for (let r = S.rows - 1; r >= 0 && !start; r--) {
+          const cand = S.cells[idx(0, r)];
+          if (!cand.reserved && cand.visited) start = cand;
+        }
+        if (!start) start = S.cells[idx(0, 0)];
+
+        let goal = null;
+        for (let r = 0; r < S.rows && !goal; r++) {
+          const cand = S.cells[idx(S.cols - 1, r)];
+          if (!cand.reserved && cand.visited) goal = cand;
+        }
+        if (!goal) goal = S.cells[idx(S.cols - 1, S.rows - 1)];
+
+        const stack = [start];
+        const walk = [start];
+        const seen = new Set([idx(start.c, start.r)]);
+
+        while (stack.length > 0) {
+          const cur = stack[stack.length - 1];
+          if (cur === goal) break;
+
+          const moves = [];
+          for (const d of DIRS) {
+            if (cur.walls[d.dir]) continue;
+            const nc = cur.c + d.dc, nr = cur.r + d.dr;
+            if (nc < 0 || nc >= S.cols || nr < 0 || nr >= S.rows) continue;
+            const ni = idx(nc, nr);
+            if (seen.has(ni)) continue;
+            const nb = S.cells[ni];
+            if (nb.reserved) continue;
+            moves.push(nb);
+          }
+
+          if (moves.length > 0) {
+            const nb = moves[Math.floor(Math.random() * moves.length)];
+            seen.add(idx(nb.c, nb.r));
+            stack.push(nb);
+            walk.push(nb);
+          } else {
+            stack.pop();
+            if (stack.length) walk.push(stack[stack.length - 1]);
+          }
+        }
+
+        const back = new Array(walk.length).fill(false);
+        const was = new Set();
+        for (let i = 0; i < walk.length; i++) {
+          const k = idx(walk[i].c, walk[i].r);
+          back[i] = was.has(k);
+          was.add(k);
+        }
+
+        S.walk = walk;
+        S.walkBack = back;
+        S.walkIdx = 0;
+        S.solution = stack.slice();
+        S.solIdx = 0;
+      }
+
+      // =====================================================================
+      // Drawing (everything snapped to whole pixels / grid cells)
+      // =====================================================================
+      function cellRect(cell, inset) {
+        return [S.ox + cell.c * S.cs + inset, S.oy + cell.r * S.cs + inset, S.cs - inset * 2, S.cs - inset * 2];
+      }
+
+      function wallGradient() {
+        const g = ctx.createLinearGradient(S.ox, S.oy, S.ox + S.gw, S.oy + S.gh);
+        g.addColorStop(0, hsl(S.hue - 6, 48, 56));
+        g.addColorStop(0.5, hsl(S.hue + 26, 54, 60));
+        g.addColorStop(1, hsl(S.hue + 62, 58, 60));
+        return g;
+      }
+
+      function drawBuildGlow() {
+        // freshly carved cells cool down in three hard steps (no smooth fade)
+        const prog = S.visitedCount / S.openCount;
+        const inset = Math.max(3, Math.floor(S.cs * 0.28));
+        for (const cell of S.recent) {
+          const k = 1 - (S.t - cell.visitedAt) / CFG.glowLifeMs;
+          if (k <= 0) continue;
+          const l = k > 0.66 ? 64 : k > 0.33 ? 44 : 28;
+          ctx.fillStyle = hsl(S.hue + 20 + prog * 90, 75, l);
+          const [x, y, w, h] = cellRect(cell, inset);
+          ctx.fillRect(x, y, w, h);
+        }
+      }
+
+      function drawTrail() {
+        const n = Math.min(S.walkIdx, S.walk.length - 1);
+        if (n < 0) return;
+        const total = S.walk.length;
+        const inset = Math.max(3, Math.floor(S.cs * 0.28));
+
+        for (let i = 0; i <= n; i++) {
+          const cell = S.walk[i];
+          const age = n - i;
+          let l = S.walkBack[i] ? 30 : 50;
+          if (age < 4) l += 24; else if (age < 12) l += 10;
+          ctx.fillStyle = hsl(S.hue - 30 + (i / total) * 120, 70, l);
+          const [x, y, w, h] = cellRect(cell, inset);
+          ctx.fillRect(x, y, w, h);
+        }
+
+        // bright solver tip
+        if (S.phase === 'SOLVING') {
+          const tipInset = Math.max(2, Math.floor(S.cs * 0.2));
+          ctx.fillStyle = hsl(S.hue + 90, 70, 94);
+          const [x, y, w, h] = cellRect(S.walk[n], tipInset);
+          ctx.fillRect(x, y, w, h);
+        }
+      }
+
+      function drawSolution() {
+        const sol = S.solution;
+        const n = Math.min(S.solIdx, sol.length - 1);
+        if (n < 0) return;
+
+        const t = Math.max(4, Math.floor(S.cs * 0.36));
+        const half = Math.floor(t / 2);
+        const cx = (cell) => Math.round(S.ox + cell.c * S.cs + S.cs / 2);
+        const cy = (cell) => Math.round(S.oy + cell.r * S.cs + S.cs / 2);
+        const shimmer = Math.floor(S.t / 45) % (sol.length + 14); // steps along the path
+
+        for (let i = 0; i <= n; i++) {
+          const a = sol[i];
+          const d = Math.abs(i - shimmer);
+          const l = 58 + (d < 2 ? 26 : d < 5 ? 12 : 0);
+          ctx.fillStyle = hsl(48 - (i / sol.length) * 88, 95, l);
+          ctx.fillRect(cx(a) - half, cy(a) - half, t, t);
+          if (i > 0) {
+            const b = sol[i - 1];
+            const x0 = Math.min(cx(a), cx(b)) - half;
+            const y0 = Math.min(cy(a), cy(b)) - half;
+            ctx.fillRect(x0, y0, Math.abs(cx(a) - cx(b)) + t, Math.abs(cy(a) - cy(b)) + t);
+          }
+        }
+      }
+
+      function drawWalls() {
+        ctx.strokeStyle = wallGradient();
+        ctx.lineWidth = CFG.wallThickness;
+        ctx.lineCap = 'square';
+        ctx.beginPath();
+
+        for (let r = 0; r < S.rows; r++) {
+          for (let c = 0; c < S.cols; c++) {
+            const cell = S.cells[idx(c, r)];
+            if (cell.reserved) continue;
+            const x0 = S.ox + c * S.cs, y0 = S.oy + r * S.cs;
+            const x1 = x0 + S.cs, y1 = y0 + S.cs;
+
+            if (cell.walls.top) { ctx.moveTo(x0, y0); ctx.lineTo(x1, y0); }
+            if (cell.walls.left) { ctx.moveTo(x0, y0); ctx.lineTo(x0, y1); }
+            if (cell.walls.bottom && (r === S.rows - 1 || S.cells[idx(c, r + 1)].reserved)) {
+              ctx.moveTo(x0, y1); ctx.lineTo(x1, y1);
+            }
+            if (cell.walls.right && (c === S.cols - 1 || S.cells[idx(c + 1, r)].reserved)) {
+              ctx.moveTo(x1, y0); ctx.lineTo(x1, y1);
+            }
+          }
+        }
+        ctx.stroke();
+      }
+
+      function drawFrame() {
+        const ft = CFG.frameThickness;
+        ctx.strokeStyle = wallGradient();
+        ctx.lineWidth = ft;
+        ctx.lineJoin = 'miter';
+        ctx.strokeRect(S.ox - ft / 2, S.oy - ft / 2, S.gw + ft, S.gh + ft);
+      }
+
+      function drawMarkers() {
+        if (!S.walk.length || Math.floor(S.t / 420) % 2 === 0) return; // hard blink
+        const inset = Math.max(3, Math.floor(S.cs * 0.26));
+        ctx.fillStyle = hsl(S.hue - 20, 85, 72);
+        let [x, y, w, h] = cellRect(S.walk[0], inset);
+        ctx.fillRect(x, y, w, h);
+        ctx.fillStyle = hsl(46, 100, 68);
+        [x, y, w, h] = cellRect(S.solution[S.solution.length - 1], inset);
+        ctx.fillRect(x, y, w, h);
+      }
+
+      function drawScene() {
+        ctx.fillStyle = '#000';
+        ctx.fillRect(0, 0, S.width, S.height);
+
+        if (S.phase === 'BUILDING' || S.recent.length) drawBuildGlow();
+        if (S.walk.length) drawTrail();
+        if (S.solution.length && S.solIdx > 0) drawSolution();
+
+        // active carving head: crisp bright square
+        if (S.phase === 'BUILDING' && S.stack.length) {
+          const inset = Math.max(2, Math.floor(S.cs * 0.22));
+          ctx.fillStyle = hsl(S.hue + 40, 60, 94);
+          const [x, y, w, h] = cellRect(S.stack[S.stack.length - 1], inset);
+          ctx.fillRect(x, y, w, h);
+        }
+
+        drawWalls();
+        drawFrame();
+        drawMarkers();
+      }
+
+      function drawGlyph(ch, x, y, px) {
+        const g = GLYPHS[ch];
+        if (!g) return;
+        for (let r = 0; r < g.length; r++) {
+          for (let c = 0; c < g[r].length; c++) {
+            if (g[r][c] === '1') ctx.fillRect(x + c * px, y + r * px, px, px);
+          }
+        }
+      }
+
+      function drawClock() {
+        const rect = S.clockRect;
+        if (!rect) return;
+
+        ctx.save();
+        ctx.fillStyle = '#000';
+        ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+
+        const borderW = Math.max(5, Math.floor(S.cs * 0.28));
+        const bg = ctx.createLinearGradient(rect.x, rect.y, rect.x + rect.w, rect.y + rect.h);
+        bg.addColorStop(0, hsl(S.hue - 6, 55, 58));
+        bg.addColorStop(0.5, hsl(S.hue + 30, 62, 64));
+        bg.addColorStop(1, hsl(S.hue + 66, 66, 62));
+        ctx.strokeStyle = bg;
+        ctx.lineWidth = borderW;
+        ctx.lineJoin = 'miter';
+        ctx.strokeRect(rect.x + borderW / 2, rect.y + borderW / 2, rect.w - borderW, rect.h - borderW);
+
+        const str = timeString();
+        const innerPadX = borderW + Math.max(10, rect.w * 0.08);
+        const innerPadY = borderW + Math.max(8, rect.h * 0.14);
+        const availW = Math.max(40, rect.w - innerPadX * 2);
+        const availH = Math.max(24, rect.h - innerPadY * 2);
+        const totalUnits = 4 * 5 + 3 + 4 * 1.1;
+        const px = Math.max(3, Math.min(Math.floor(availW / totalUnits), Math.floor(availH / 7)));
+        const gap = Math.max(2, Math.floor(px * 0.9));
+        const totalW = px * 5 * 4 + px * 3 + gap * 4;
+        const totalH = px * 7;
+        let x = Math.floor(rect.x + (rect.w - totalW) / 2);
+        const y = Math.floor(rect.y + (rect.h - totalH) / 2);
+
+        const tg = ctx.createLinearGradient(x, y, x + totalW, y + totalH);
+        tg.addColorStop(0, hsl(S.hue + 4, 70, 72));
+        tg.addColorStop(1, hsl(S.hue + 58, 78, 72));
+        ctx.fillStyle = tg;
+
+        const colonOn = new Date().getSeconds() % 2 === 0; // hard blink, once per second
+        for (let i = 0; i < str.length; i++) {
+          const ch = str[i];
+          if (ch !== ':' || colonOn) drawGlyph(ch, x, y, px);
+          x += GLYPHS[ch][0].length * px + gap;
+        }
+        ctx.restore();
+      }
+
+      // =====================================================================
+      // Update loop (frame-rate independent, but advances in whole steps)
+      // =====================================================================
+      function update(dt) {
+        if (S.paused) return;
+
+        S.t += dt;
+        S.hue = 212 + 24 * Math.sin(S.t / 11000);
+
+        while (S.recent.length && S.t - S.recent[0].visitedAt > CFG.glowLifeMs) S.recent.shift();
+
+        switch (S.phase) {
+          case 'BUILDING':
+            S.acc = Math.min(S.acc + (dt / 1000) * CFG.buildSps, 12);
+            while (S.acc >= 1 && S.phase === 'BUILDING') { S.acc -= 1; stepMaze(); }
+            break;
+
+          case 'PRE_SOLVE':
+            S.timer += dt;
+            if (S.timer >= CFG.preSolveMs) {
+              computeSolution();
+              S.phase = 'SOLVING';
+              S.timer = 0;
+              S.acc = 0;
+            }
+            break;
+
+          case 'SOLVING':
+            S.acc = Math.min(S.acc + (dt / 1000) * CFG.solveSps, 12);
+            while (S.acc >= 1) { S.acc -= 1; S.walkIdx++; }
+            if (S.walkIdx >= S.walk.length - 1) {
+              S.walkIdx = S.walk.length - 1;
+              S.phase = 'REVEAL';
+              S.acc = 0;
+            }
+            break;
+
+          case 'REVEAL':
+            S.acc = Math.min(S.acc + (dt / 1000) * CFG.revealSps, 12);
+            while (S.acc >= 1) { S.acc -= 1; S.solIdx++; }
+            if (S.solIdx >= S.solution.length - 1) {
+              S.solIdx = S.solution.length - 1;
+              S.phase = 'HOLD';
+              S.timer = 0;
+            }
+            break;
+
+          case 'HOLD':
+            S.timer += dt;
+            if (S.timer >= CFG.holdMs) createMaze();
+            break;
+        }
+      }
+
+      function render() {
+        try {
+          drawScene();
+          drawClock();
+        } catch (err) {
+          ctx.fillStyle = '#000';
+          ctx.fillRect(0, 0, S.width, S.height);
+        }
+      }
+
+      function loop(ts) {
+        if (!S.lastTs) S.lastTs = ts;
+        const dt = Math.min(100, ts - S.lastTs);
+        S.lastTs = ts;
+        update(dt);
+        render();
+        requestAnimationFrame(loop);
+      }
+
+      // =====================================================================
+      // Events
+      // =====================================================================
+      let resizeTimer = null;
+      window.addEventListener('resize', () => {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => { createMaze(); render(); }, 120);
+      });
+
+      function togglePause() {
+        S.paused = !S.paused;
+        btnPause.textContent = S.paused ? 'Resume' : 'Pause';
+        showToast(S.paused ? 'Screensaver paused' : 'Screensaver resumed');
+        wakeHud();
+      }
+
+      function triggerNewMaze() {
+        createMaze();
+        render();
+        showToast('Building new maze');
+        wakeHud();
+      }
+
+      async function toggleFullscreen() {
+        try {
+          if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
+          else await document.exitFullscreen();
+        } catch (err) {
+          showToast('Fullscreen unavailable in current view');
+        }
+        wakeHud();
+      }
+
+      btnPause.addEventListener('click', togglePause);
+      btnNew.addEventListener('click', triggerNewMaze);
+      btnFullscreen.addEventListener('click', toggleFullscreen);
+      document.addEventListener('fullscreenchange', () => {
+        btnFullscreen.textContent = document.fullscreenElement ? 'Exit Fullscreen' : 'Fullscreen';
+      });
+
+      window.addEventListener('keydown', (e) => {
+        wakeHud();
+        if (e.code === 'Space') { e.preventDefault(); togglePause(); }
+        else if (e.key === 'n' || e.key === 'N') triggerNewMaze();
+        else if (e.key === 'f' || e.key === 'F') toggleFullscreen();
+      });
+
+      ['mousemove', 'mousedown', 'touchstart'].forEach((evt) =>
+        window.addEventListener(evt, wakeHud, { passive: true })
+      );
+
+      createMaze();
+      render();
+      wakeHud();
+      requestAnimationFrame(loop);
+    })();
+  </script>
+</body>
+</html>

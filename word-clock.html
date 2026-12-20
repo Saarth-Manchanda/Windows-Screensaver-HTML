@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Word Clock</title>
+<style>
+  /* a couple of knobs up here so it's easy to tweak later */
+  :root {
+    --cell: 5.7vmin;      /* width of one letter slot */
+    --dim: #262626;       /* letters that are "off" */
+    --lit: #fffaf0;      /* letters that are "on", slightly warm white */
+    --glow: #7a7a7a;     /* how bright dim letters get right under the cursor */
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body {
+    height: 100%;
+    background: #000;
+    overflow: hidden;
+    cursor: none;         /* it's a screensaver, nobody needs the pointer */
+  }
+
+  body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  }
+
+  #clock {
+    display: grid;
+    grid-template-columns: repeat(16, var(--cell));
+    grid-auto-rows: calc(var(--cell) * 0.94);
+  }
+
+  .l {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: calc(var(--cell) * 0.4);
+    font-weight: 400;
+    color: var(--dim);
+    user-select: none;
+  }
+
+  /* hover glow: a grey copy of the letter sits on top and fades in
+     depending on how close the (hidden) cursor is. --g is set from JS, 0 to 1 */
+  .l { position: relative; }
+
+  .l::after {
+    content: attr(data-c);
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--glow);
+    opacity: var(--g, 0);
+    transition: opacity 0.35s ease-out;
+    pointer-events: none;
+  }
+
+  /* letters that are already lit don't need the extra help */
+  .l.on::after { display: none; }
+
+  .l.on {
+    color: var(--lit);
+    text-shadow: 0 0 0.6em rgba(255, 240, 210, 0.35);
+  }
+
+  /* ---- letter transitions ----
+     --dx / --dy / --rot are random per letter and get set from JS.
+     the durations (--out-ms, --in-ms) are also set from JS so there's one source of truth */
+
+  /* a lit letter breaks apart: drifts off, spins, blurs and fades */
+  .l.out {
+    animation: scatter var(--out-ms) ease-in forwards;
+  }
+
+  /* a new letter drifts back in from a random spot and sharpens up */
+  .l.in {
+    animation: gather var(--in-ms) cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  }
+
+  /* after scattering, the dim letter fades back into its slot */
+  .l.back {
+    animation: settle 0.8s ease-out both;
+  }
+
+  @keyframes scatter {
+    from {
+      opacity: 1;
+      transform: none;
+      filter: blur(0);
+    }
+    to {
+      opacity: 0;
+      transform: translate(calc(var(--dx) * 1em), calc(var(--dy) * 1em))
+                 rotate(var(--rot)) scale(0.5);
+      filter: blur(0.4em);
+    }
+  }
+
+  @keyframes gather {
+    from {
+      opacity: 0;
+      transform: translate(calc(var(--dx) * 1em), calc(var(--dy) * 1em))
+                 rotate(var(--rot)) scale(0.5);
+      filter: blur(0.4em);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+      filter: blur(0);
+    }
+  }
+
+  @keyframes settle {
+    from { opacity: 0; }
+    to   { opacity: 1; }
+  }
+</style>
+</head>
+<body>
+
+<div id="clock"></div>
+
+<script>
+  // 15 rows x 16 columns. Don't reflow these, the positions below depend on them.
+  const ROWS = [
+    "ONETWOTHREEFOURS",
+    "ATFIVESIXSEVENBE",
+    "EIGHTNINETENSOON",
+    "ELEVENTWELVEHALF",
+    "QUARTERMINUTESTO",
+    "TWENTYTHIRTEENAT",
+    "FOURTEENFIFTEENS",
+    "PASTTOSIXTEENCKN",
+    "SEVENTEENTWENTYA",
+    "EIGHTEENNINETEEN",
+    "THIRTYFORTYFIFTY",
+    "OCLOCKONETWOMOON",
+    "THREEFOURFIVESIX",
+    "SEVENEIGHTNINEIO",
+    "TENELEVENTWELVES"
+  ];
+  const COLS = 16;
+
+  // top half of the grid: the minute numbers  [row, word]
+  const MINUTE_NUM = {
+    1: [0, "ONE"],   2: [0, "TWO"],   3: [0, "THREE"],  4: [0, "FOUR"],
+    5: [1, "FIVE"],  6: [1, "SIX"],   7: [1, "SEVEN"],
+    8: [2, "EIGHT"], 9: [2, "NINE"], 10: [2, "TEN"],
+    11: [3, "ELEVEN"], 12: [3, "TWELVE"],
+    13: [5, "THIRTEEN"], 14: [6, "FOURTEEN"], 15: [6, "FIFTEEN"],
+    16: [7, "SIXTEEN"], 17: [8, "SEVENTEEN"],
+    18: [9, "EIGHTEEN"], 19: [9, "NINETEEN"],
+    20: [5, "TWENTY"]
+  };
+
+  // bottom half: the hour words
+  const HOUR_WORD = {
+    1: [11, "ONE"],   2: [11, "TWO"],
+    3: [12, "THREE"], 4: [12, "FOUR"], 5: [12, "FIVE"], 6: [12, "SIX"],
+    7: [13, "SEVEN"], 8: [13, "EIGHT"], 9: [13, "NINE"],
+    10: [14, "TEN"], 11: [14, "ELEVEN"], 12: [14, "TWELVE"]
+  };
+
+  const clock = document.getElementById("clock");
+  const cells = [];
+
+  // build the grid
+  ROWS.forEach(function (row) {
+    if (row.length !== COLS) console.warn("bad row length:", row);
+    row.split("").forEach(function (ch) {
+      const el = document.createElement("div");
+      el.className = "l";
+      el.textContent = ch;
+      el.dataset.c = ch;   // the hover overlay copies this
+      clock.appendChild(el);
+      cells.push(el);
+    });
+  });
+
+  // find a word inside a given row and return where it sits
+  function place(row, word, useLast) {
+    const col = useLast ? ROWS[row].lastIndexOf(word) : ROWS[row].indexOf(word);
+    if (col === -1) throw new Error(word + " not found in row " + row);
+    return { word: word, row: row, col: col };
+  }
+
+  function fromTable(entry) {
+    return place(entry[0], entry[1]);
+  }
+
+  // works out which words should be lit for a given time
+  function phraseFor(hours, minutes) {
+    const out = [];
+    let hour = hours;
+
+    if (minutes === 0) {
+      out.push(place(11, "OCLOCK"));
+    } else {
+      const past = minutes <= 30;
+      const mins = past ? minutes : 60 - minutes;
+      if (!past) hour = hours + 1;
+
+      if (mins === 30) {
+        out.push(place(3, "HALF"));
+      } else if (mins === 15) {
+        out.push(place(4, "QUARTER"));
+      } else {
+        if (mins > 20) {
+          out.push(place(5, "TWENTY"));
+          out.push(fromTable(MINUTE_NUM[mins - 20]));
+        } else {
+          out.push(fromTable(MINUTE_NUM[mins]));
+        }
+        // the grid only has MINUTES, so for a single minute just skip the S
+        out.push(place(4, mins === 1 ? "MINUTE" : "MINUTES"));
+      }
+
+      out.push(past ? place(7, "PAST") : place(4, "TO", true));
+    }
+
+    out.push(fromTable(HOUR_WORD[hour % 12 || 12]));
+    return out;
+  }
+
+  // ---- transitions ----
+  const OUT_MS = 1400;     // how long old letters take to break apart
+  const IN_MS = 1800;      // how long new letters take to come together
+  const MAX_DELAY = 450;   // each letter starts a little late, so it feels loose
+
+  document.documentElement.style.setProperty("--out-ms", OUT_MS + "ms");
+  document.documentElement.style.setProperty("--in-ms", IN_MS + "ms");
+
+  let shown = new Set();   // indexes that are lit right now
+  let busy = false;        // true while an animation is in progress
+
+  function rand(min, max) {
+    return min + Math.random() * (max - min);
+  }
+
+  // give a letter a random direction to fly off to / arrive from
+  function scramble(el) {
+    el.style.setProperty("--dx", rand(-3.5, 3.5).toFixed(2));
+    el.style.setProperty("--dy", rand(-4, 1.5).toFixed(2));   // leans upward, like dust
+    el.style.setProperty("--rot", rand(-70, 70).toFixed(0) + "deg");
+    el.style.animationDelay = Math.round(rand(0, MAX_DELAY)) + "ms";
+  }
+
+  function reset(el, cls) {
+    el.classList.remove(cls);
+    el.style.animationDelay = "";
+  }
+
+  // which letter positions should be lit for the current time
+  function targetSet() {
+    const now = new Date();
+    const lit = new Set();
+
+    phraseFor(now.getHours(), now.getMinutes()).forEach(function (w) {
+      for (let i = 0; i < w.word.length; i++) {
+        lit.add(w.row * COLS + w.col + i);
+      }
+    });
+    return lit;
+  }
+
+  function update() {
+    if (busy) return;   // the next tick will pick up anything we missed
+
+    const target = targetSet();
+    const leaving = [];
+    const entering = [];
+
+    shown.forEach(function (i) { if (!target.has(i)) leaving.push(i); });
+    target.forEach(function (i) { if (!shown.has(i)) entering.push(i); });
+
+    if (leaving.length === 0 && entering.length === 0) return;
+    busy = true;
+
+    // step 1: old letters fall apart
+    leaving.forEach(function (i) {
+      scramble(cells[i]);
+      cells[i].classList.add("out");
+    });
+
+    const outWait = leaving.length ? OUT_MS + MAX_DELAY : 0;
+
+    setTimeout(function () {
+      // old letters are gone, put them back as dim letters
+      leaving.forEach(function (i) {
+        const el = cells[i];
+        reset(el, "out");
+        el.classList.remove("on");
+        el.classList.add("back");
+      });
+
+      // step 2: new letters come together
+      entering.forEach(function (i) {
+        scramble(cells[i]);
+        cells[i].classList.add("on", "in");
+      });
+
+      setTimeout(function () {
+        leaving.forEach(function (i) { reset(cells[i], "back"); });
+        entering.forEach(function (i) { reset(cells[i], "in"); });
+        shown = target;
+        busy = false;
+      }, IN_MS + MAX_DELAY);
+    }, outWait);
+  }
+
+  update();
+  setInterval(update, 1000);
+
+  // ---- cursor glow ----
+  // remember where each letter's centre is, so we're not measuring on every mouse move
+  let centres = [];
+
+  function measure() {
+    centres = cells.map(function (el) {
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+  }
+
+  function glowAt(px, py) {
+    // reach of the glow, about a quarter of the smaller screen side
+    const radius = Math.min(window.innerWidth, window.innerHeight) * 0.25;
+    cells.forEach(function (el, i) {
+      const dx = centres[i].x - px;
+      const dy = centres[i].y - py;
+      const d = Math.sqrt(dx * dx + dy * dy);
+      const g = Math.max(0, 1 - d / radius);
+      // squaring makes it fall off softly instead of in a hard circle
+      el.style.setProperty("--g", (g * g).toFixed(3));
+    });
+  }
+
+  function clearGlow() {
+    cells.forEach(function (el) {
+      el.style.setProperty("--g", 0);
+    });
+  }
+
+  measure();
+  window.addEventListener("resize", measure);
+  window.addEventListener("pointermove", function (e) {
+    glowAt(e.clientX, e.clientY);
+  });
+  document.documentElement.addEventListener("pointerleave", clearGlow);
+</script>
+</body>
+</html>

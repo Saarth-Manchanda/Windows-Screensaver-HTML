@@ -1,0 +1,911 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Maze Clock Screensaver</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #000000;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }
+
+    #screensaver-canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      background-color: #000000;
+    }
+
+    /* Subtle floating HUD controls that auto-hide on inactivity */
+    .hud-bar {
+      transition: opacity 0.45s ease, transform 0.45s ease;
+    }
+
+    .hud-hidden {
+      opacity: 0;
+      transform: translateY(12px);
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body class="bg-black text-[#6A89A7]">
+  <!-- Full-viewport canvas for the maze and digital clock -->
+  <canvas id="screensaver-canvas"></canvas>
+
+  <!-- Subtle auto-hiding controls -->
+  <div
+    id="hud-controls"
+    class="hud-bar fixed bottom-5 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 px-3.5 py-2 rounded-full bg-black/85 border border-[#6A89A7]/50 backdrop-blur-md shadow-lg shadow-black/80"
+  >
+    <button
+      id="btn-pause"
+      type="button"
+      aria-label="Pause or resume screensaver"
+      class="px-3 py-1.5 rounded-full text-xs font-medium tracking-wide text-[#A8C0D6] hover:text-[#EBF2F7] hover:bg-[#6A89A7]/25 active:scale-95 transition cursor-pointer"
+    >
+      Pause
+    </button>
+    <span class="w-px h-4 bg-[#6A89A7]/35"></span>
+    <button
+      id="btn-new"
+      type="button"
+      aria-label="Generate new maze"
+      class="px-3 py-1.5 rounded-full text-xs font-medium tracking-wide text-[#A8C0D6] hover:text-[#EBF2F7] hover:bg-[#6A89A7]/25 active:scale-95 transition cursor-pointer"
+    >
+      New Maze
+    </button>
+    <span class="w-px h-4 bg-[#6A89A7]/35"></span>
+    <button
+      id="btn-fullscreen"
+      type="button"
+      aria-label="Toggle fullscreen"
+      class="px-3 py-1.5 rounded-full text-xs font-medium tracking-wide text-[#A8C0D6] hover:text-[#EBF2F7] hover:bg-[#6A89A7]/25 active:scale-95 transition cursor-pointer"
+    >
+      Fullscreen
+    </button>
+  </div>
+
+  <!-- Live status toast (replaces alert/confirm) -->
+  <div
+    id="status-toast"
+    class="fixed top-4 left-1/2 -translate-x-1/2 z-20 px-3.5 py-1.5 rounded-full text-xs font-medium bg-black/90 border border-[#6A89A7]/60 text-[#D6E2ED] opacity-0 pointer-events-none transition-opacity duration-300"
+  ></div>
+
+  <script>
+    (() => {
+      'use strict';
+
+      // =========================================================================
+      // Configuration & Cohesive Slate-Blue (#6A89A7) Color Palette
+      // =========================================================================
+      const CONFIG = {
+        bgColor: '#000000',
+        mazePrimary: '#6A89A7',         // Carved walls, outer frame, clock box & digits
+        frontierHead: '#EBF2F7',        // Bright crisp tip for active carving / solver head
+        exploredTrail: '#A8C0D6',       // Lighter slate-blue for solver search trail
+        solutionHighlight: '#E1ECF4',   // Crisp ice-slate highlight for winning path
+        solveGlow: 'rgba(225, 236, 244, 0.35)',
+        targetCellSize: 22,             // Base cell size in CSS pixels
+        minCols: 18,
+        minRows: 12,
+        outerMargin: 14,                // Distance from viewport edge to outer frame
+        frameThickness: 5,              // Thickness of the outer #6A89A7 frame
+        wallThickness: 3,               // Thickness of individual maze walls
+        buildStepsPerFrame: 2,          // Relaxed, hypnotic maze building speed
+        solveStepsPerFrame: 2,          // Relaxed, easy-to-follow maze solving speed
+        solvedPauseMs: 3600,            // Pause duration after solving before resetting
+        buildStartDelayMs: 350          // Short pause before solving starts
+      };
+
+      // =========================================================================
+      // Blocky 5x7 Bitmap Font for Digital Clock (HH:MM)
+      // =========================================================================
+      const GLYPHS = {
+        '0': [
+          '11111',
+          '10001',
+          '10001',
+          '10001',
+          '10001',
+          '10001',
+          '11111'
+        ],
+        '1': [
+          '00100',
+          '01100',
+          '00100',
+          '00100',
+          '00100',
+          '00100',
+          '01110'
+        ],
+        '2': [
+          '11111',
+          '00001',
+          '00001',
+          '11111',
+          '10000',
+          '10000',
+          '11111'
+        ],
+        '3': [
+          '11111',
+          '00001',
+          '00001',
+          '11111',
+          '00001',
+          '00001',
+          '11111'
+        ],
+        '4': [
+          '10001',
+          '10001',
+          '10001',
+          '11111',
+          '00001',
+          '00001',
+          '00001'
+        ],
+        '5': [
+          '11111',
+          '10000',
+          '10000',
+          '11111',
+          '00001',
+          '00001',
+          '11111'
+        ],
+        '6': [
+          '11111',
+          '10000',
+          '10000',
+          '11111',
+          '10001',
+          '10001',
+          '11111'
+        ],
+        '7': [
+          '11111',
+          '00001',
+          '00010',
+          '00100',
+          '01000',
+          '01000',
+          '01000'
+        ],
+        '8': [
+          '11111',
+          '10001',
+          '10001',
+          '11111',
+          '10001',
+          '10001',
+          '11111'
+        ],
+        '9': [
+          '11111',
+          '10001',
+          '10001',
+          '11111',
+          '00001',
+          '00001',
+          '11111'
+        ],
+        ':': [
+          '000',
+          '000',
+          '010',
+          '000',
+          '010',
+          '000',
+          '000'
+        ]
+      };
+
+      // =========================================================================
+      // DOM References & State
+      // =========================================================================
+      const canvas = document.getElementById('screensaver-canvas');
+      const ctx = canvas.getContext('2d', { alpha: false });
+      const hudControls = document.getElementById('hud-controls');
+      const btnPause = document.getElementById('btn-pause');
+      const btnNew = document.getElementById('btn-new');
+      const btnFullscreen = document.getElementById('btn-fullscreen');
+      const statusToast = document.getElementById('status-toast');
+
+      const state = {
+        width: window.innerWidth,
+        height: window.innerHeight,
+        dpr: Math.min(window.devicePixelRatio || 1, 2),
+        cols: 0,
+        rows: 0,
+        cellSize: CONFIG.targetCellSize,
+        gridOriginX: 0,
+        gridOriginY: 0,
+        gridWidth: 0,
+        gridHeight: 0,
+        cells: [],
+        reservedRect: null, // { c0, r0, c1, r1 } in grid cell coords
+        clockPixelRect: null, // { x, y, w, h } in CSS pixels
+        stack: [],
+        phase: 'BUILDING', // 'BUILDING' | 'PRE_SOLVE' | 'SOLVING' | 'SOLVED'
+        phaseTimer: 0,
+        searchOrder: [],
+        searchIndex: 0,
+        solutionPath: [],
+        solutionIndex: 0,
+        paused: false,
+        lastTimestamp: 0,
+        hudHideTimeout: null,
+        toastTimeout: null
+      };
+
+      // =========================================================================
+      // Utility Functions
+      // =========================================================================
+      function showToast(message) {
+        if (!statusToast) return;
+        statusToast.textContent = message;
+        statusToast.classList.remove('opacity-0');
+        clearTimeout(state.toastTimeout);
+        state.toastTimeout = setTimeout(() => {
+          statusToast.classList.add('opacity-0');
+        }, 1600);
+      }
+
+      function wakeHud() {
+        hudControls.classList.remove('hud-hidden');
+        clearTimeout(state.hudHideTimeout);
+        state.hudHideTimeout = setTimeout(() => {
+          if (!state.paused) {
+            hudControls.classList.add('hud-hidden');
+          }
+        }, 3000);
+      }
+
+      function getCurrentTimeFormatted() {
+        const now = new Date();
+        const hour12 = now.getHours() % 12 || 12;
+        const hh = String(hour12).padStart(2, '0');
+        const mm = String(now.getMinutes()).padStart(2, '0');
+        return `${hh}:${mm}`;
+      }
+
+      function cellIndex(c, r) {
+        return r * state.cols + c;
+      }
+
+      function isInsideReserved(c, r) {
+        const rr = state.reservedRect;
+        if (!rr) return false;
+        return c >= rr.c0 && c <= rr.c1 && r >= rr.r0 && r <= rr.r1;
+      }
+
+      // =========================================================================
+      // Canvas Sizing & Grid Layout
+      // =========================================================================
+      function computeLayout() {
+        state.width = window.innerWidth;
+        state.height = window.innerHeight;
+        state.dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+        canvas.width = Math.max(1, Math.floor(state.width * state.dpr));
+        canvas.height = Math.max(1, Math.floor(state.height * state.dpr));
+        ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
+        ctx.imageSmoothingEnabled = false;
+
+        const pad = CONFIG.outerMargin + CONFIG.frameThickness + 4;
+        const availW = Math.max(240, state.width - pad * 2);
+        const availH = Math.max(180, state.height - pad * 2);
+
+        // Choose cell size so grid fills screen cleanly with crisp integer alignment
+        const rawCols = Math.max(CONFIG.minCols, Math.floor(availW / CONFIG.targetCellSize));
+        const rawRows = Math.max(CONFIG.minRows, Math.floor(availH / CONFIG.targetCellSize));
+
+        const cellW = Math.floor(availW / rawCols);
+        const cellH = Math.floor(availH / rawRows);
+        state.cellSize = Math.max(12, Math.min(cellW, cellH));
+
+        state.cols = Math.max(CONFIG.minCols, Math.floor(availW / state.cellSize));
+        state.rows = Math.max(CONFIG.minRows, Math.floor(availH / state.cellSize));
+
+        state.gridWidth = state.cols * state.cellSize;
+        state.gridHeight = state.rows * state.cellSize;
+        state.gridOriginX = Math.floor((state.width - state.gridWidth) / 2);
+        state.gridOriginY = Math.floor((state.height - state.gridHeight) / 2);
+
+        // Compute upper-right digital clock box reserved area in grid cells
+        // Clock box spans roughly 9 columns wide by 4 rows tall near upper-right
+        const clockCols = Math.min(11, Math.max(7, Math.floor(state.cols * 0.28)));
+        const clockRows = Math.min(5, Math.max(3, Math.floor(state.rows * 0.24)));
+
+        const c1 = state.cols - 2;
+        const c0 = Math.max(2, c1 - clockCols + 1);
+        const r0 = 2;
+        const r1 = Math.min(state.rows - 3, r0 + clockRows - 1);
+
+        state.reservedRect = { c0, r0, c1, r1 };
+
+        // Exact pixel rectangle for the clock box
+        const boxPad = Math.max(3, Math.floor(state.cellSize * 0.14));
+        state.clockPixelRect = {
+          x: state.gridOriginX + c0 * state.cellSize + boxPad,
+          y: state.gridOriginY + r0 * state.cellSize + boxPad,
+          w: (c1 - c0 + 1) * state.cellSize - boxPad * 2,
+          h: (r1 - r0 + 1) * state.cellSize - boxPad * 2
+        };
+      }
+
+      // =========================================================================
+      // Maze Initialization & Iterative DFS Backtracker
+      // =========================================================================
+      function createMaze() {
+        computeLayout();
+
+        const total = state.cols * state.rows;
+        state.cells = new Array(total);
+
+        for (let r = 0; r < state.rows; r++) {
+          for (let c = 0; c < state.cols; c++) {
+            const reserved = isInsideReserved(c, r);
+            state.cells[cellIndex(c, r)] = {
+              c,
+              r,
+              walls: { top: true, right: true, bottom: true, left: true },
+              visited: false,
+              reserved
+            };
+          }
+        }
+
+        // Start DFS at top-left unreserved cell (0, 0)
+        const startCell = state.cells[cellIndex(0, 0)];
+        startCell.visited = true;
+        state.stack = [startCell];
+        state.searchOrder = [];
+        state.searchIndex = 0;
+        state.solutionPath = [];
+        state.solutionIndex = 0;
+        state.phase = 'BUILDING';
+        state.phaseTimer = 0;
+      }
+
+      function getUnvisitedNeighbors(cell) {
+        const neighbors = [];
+        const { c, r } = cell;
+
+        const candidates = [
+          { nc: c, nr: r - 1, dir: 'top', opp: 'bottom' },
+          { nc: c + 1, nr: r, dir: 'right', opp: 'left' },
+          { nc: c, nr: r + 1, dir: 'bottom', opp: 'top' },
+          { nc: c - 1, nr: r, dir: 'left', opp: 'right' }
+        ];
+
+        for (const item of candidates) {
+          if (
+            item.nc >= 0 &&
+            item.nc < state.cols &&
+            item.nr >= 0 &&
+            item.nr < state.rows
+          ) {
+            const neighbor = state.cells[cellIndex(item.nc, item.nr)];
+            if (!neighbor.visited && !neighbor.reserved) {
+              neighbors.push({ neighbor, dir: item.dir, opp: item.opp });
+            }
+          }
+        }
+
+        return neighbors;
+      }
+
+      function stepMazeGeneration() {
+        if (state.stack.length === 0) {
+          // Ensure all non-reserved cells are connected into a single component
+          ensureFullConnectivity();
+          state.phase = 'PRE_SOLVE';
+          state.phaseTimer = 0;
+          return;
+        }
+
+        const current = state.stack[state.stack.length - 1];
+        const neighbors = getUnvisitedNeighbors(current);
+
+        if (neighbors.length > 0) {
+          const chosen = neighbors[Math.floor(Math.random() * neighbors.length)];
+          current.walls[chosen.dir] = false;
+          chosen.neighbor.walls[chosen.opp] = false;
+          chosen.neighbor.visited = true;
+          state.stack.push(chosen.neighbor);
+        } else {
+          state.stack.pop();
+        }
+      }
+
+      // Safety pass to guarantee zero isolated unvisited pockets around reserved clock box
+      function ensureFullConnectivity() {
+        for (let r = 0; r < state.rows; r++) {
+          for (let c = 0; c < state.cols; c++) {
+            const cell = state.cells[cellIndex(c, r)];
+            if (cell.reserved || cell.visited) continue;
+
+            // Find an adjacent visited non-reserved cell and link to it
+            const adj = [
+              { nc: c, nr: r - 1, dir: 'top', opp: 'bottom' },
+              { nc: c + 1, nr: r, dir: 'right', opp: 'left' },
+              { nc: c, nr: r + 1, dir: 'bottom', opp: 'top' },
+              { nc: c - 1, nr: r, dir: 'left', opp: 'right' }
+            ];
+
+            for (const item of adj) {
+              if (
+                item.nc >= 0 &&
+                item.nc < state.cols &&
+                item.nr >= 0 &&
+                item.nr < state.rows
+              ) {
+                const nb = state.cells[cellIndex(item.nc, item.nr)];
+                if (!nb.reserved && nb.visited) {
+                  cell.walls[item.dir] = false;
+                  nb.walls[item.opp] = false;
+                  cell.visited = true;
+                  break;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // =========================================================================
+      // Maze Solver (Randomized DFS Exploration + Shortest Solution Path)
+      // =========================================================================
+      function computeSolutionData() {
+        // Start from bottom-left unreserved entrance cell
+        let start = null;
+        for (let r = state.rows - 1; r >= 0; r--) {
+          const candidate = state.cells[cellIndex(0, r)];
+          if (!candidate.reserved && candidate.visited) {
+            start = candidate;
+            break;
+          }
+        }
+        if (!start) start = state.cells[cellIndex(0, 0)];
+
+        // Exit at top-right (or rightmost) unreserved cell outside the clock cutout
+        let goal = null;
+        for (let r = 0; r < state.rows; r++) {
+          const candidate = state.cells[cellIndex(state.cols - 1, r)];
+          if (!candidate.reserved && candidate.visited) {
+            goal = candidate;
+            break;
+          }
+        }
+        if (!goal) {
+          goal = state.cells[cellIndex(state.cols - 1, state.rows - 1)];
+        }
+
+        const stack = [start];
+        const cameFrom = new Map();
+        const visited = new Set([cellIndex(start.c, start.r)]);
+        const searchOrder = [start];
+        cameFrom.set(cellIndex(start.c, start.r), null);
+
+        while (stack.length > 0) {
+          const curr = stack[stack.length - 1];
+          const currIdx = cellIndex(curr.c, curr.r);
+
+          if (curr === goal) {
+            const path = [];
+            let trace = currIdx;
+            while (trace !== null && trace !== undefined) {
+              path.push(state.cells[trace]);
+              trace = cameFrom.get(trace);
+            }
+            path.reverse();
+            return { searchOrder, solutionPath: path };
+          }
+
+          const moves = [
+            { nc: curr.c, nr: curr.r - 1, wall: 'top' },
+            { nc: curr.c + 1, nr: curr.r, wall: 'right' },
+            { nc: curr.c, nr: curr.r + 1, wall: 'bottom' },
+            { nc: curr.c - 1, nr: curr.r, wall: 'left' }
+          ];
+
+          const unvisitedMoves = [];
+          for (const m of moves) {
+            if (curr.walls[m.wall]) continue;
+            if (m.nc < 0 || m.nc >= state.cols || m.nr < 0 || m.nr >= state.rows) continue;
+            const nbIdx = cellIndex(m.nc, m.nr);
+            if (visited.has(nbIdx)) continue;
+            const nb = state.cells[nbIdx];
+            if (nb.reserved) continue;
+            unvisitedMoves.push({ nb, nbIdx });
+          }
+
+          if (unvisitedMoves.length > 0) {
+            const chosen = unvisitedMoves[Math.floor(Math.random() * unvisitedMoves.length)];
+            visited.add(chosen.nbIdx);
+            cameFrom.set(chosen.nbIdx, currIdx);
+            searchOrder.push(chosen.nb);
+            stack.push(chosen.nb);
+          } else {
+            stack.pop();
+          }
+        }
+
+        return { searchOrder: [start], solutionPath: [start] };
+      }
+
+      // =========================================================================
+      // Rendering Functions
+      // =========================================================================
+      function drawMaze() {
+        const { gridOriginX, gridOriginY, gridWidth, gridHeight, cellSize, cols, rows } = state;
+
+        // 1. Pure black background
+        ctx.fillStyle = CONFIG.bgColor;
+        ctx.fillRect(0, 0, state.width, state.height);
+
+        // 2. Draw explored search trail (#A8C0D6) and active solver frontier head (#EBF2F7)
+        if (state.searchOrder.length > 0 && state.searchIndex > 0) {
+          drawExploredTrail();
+        }
+
+        // 3. Draw winning solution path (#E1ECF4) once solver reaches the goal
+        if (state.solutionPath.length > 0 && state.solutionIndex > 0) {
+          drawSolutionPath();
+        }
+
+        // 4. Draw active DFS carving head in bright crisp tint (#EBF2F7)
+        if (state.phase === 'BUILDING' && state.stack.length > 0) {
+          const head = state.stack[state.stack.length - 1];
+          const hx = gridOriginX + head.c * cellSize;
+          const hy = gridOriginY + head.r * cellSize;
+          const inset = Math.max(2, Math.floor(cellSize * 0.22));
+          ctx.fillStyle = CONFIG.frontierHead;
+          ctx.fillRect(
+            hx + inset,
+            hy + inset,
+            cellSize - inset * 2,
+            cellSize - inset * 2
+          );
+        }
+
+        // 5. Draw slate-blue maze walls (#6A89A7)
+        ctx.strokeStyle = CONFIG.mazePrimary;
+        ctx.lineWidth = CONFIG.wallThickness;
+        ctx.lineCap = 'square';
+
+        ctx.beginPath();
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            const cell = state.cells[cellIndex(c, r)];
+            if (cell.reserved) continue;
+
+            const x0 = gridOriginX + c * cellSize;
+            const y0 = gridOriginY + r * cellSize;
+            const x1 = x0 + cellSize;
+            const y1 = y0 + cellSize;
+
+            // Draw top and left walls; draw bottom/right only on grid boundaries
+            if (cell.walls.top) {
+              ctx.moveTo(x0, y0);
+              ctx.lineTo(x1, y0);
+            }
+            if (cell.walls.left) {
+              ctx.moveTo(x0, y0);
+              ctx.lineTo(x0, y1);
+            }
+            if (r === rows - 1 && cell.walls.bottom) {
+              ctx.moveTo(x0, y1);
+              ctx.lineTo(x1, y1);
+            }
+            if (c === cols - 1 && cell.walls.right) {
+              ctx.moveTo(x1, y0);
+              ctx.lineTo(x1, y1);
+            }
+          }
+        }
+        ctx.stroke();
+
+        // 6. Draw thick slate-blue outer frame (#6A89A7)
+        const fx = gridOriginX - CONFIG.frameThickness / 2;
+        const fy = gridOriginY - CONFIG.frameThickness / 2;
+        const fw = gridWidth + CONFIG.frameThickness;
+        const fh = gridHeight + CONFIG.frameThickness;
+
+        ctx.strokeStyle = CONFIG.mazePrimary;
+        ctx.lineWidth = CONFIG.frameThickness;
+        ctx.strokeRect(fx, fy, fw, fh);
+      }
+
+      function drawExploredTrail() {
+        const limit = Math.min(state.searchIndex, state.searchOrder.length);
+        if (limit < 1) return;
+
+        const { gridOriginX, gridOriginY, cellSize } = state;
+        const inset = Math.max(3, Math.floor(cellSize * 0.28));
+        const size = Math.max(2, cellSize - inset * 2);
+
+        ctx.fillStyle = CONFIG.exploredTrail;
+        for (let i = 0; i < limit; i++) {
+          const cell = state.searchOrder[i];
+          ctx.fillRect(
+            gridOriginX + cell.c * cellSize + inset,
+            gridOriginY + cell.r * cellSize + inset,
+            size,
+            size
+          );
+        }
+
+        // Highlight active solver frontier tip while exploring
+        if (state.phase === 'SOLVING' && limit > 0) {
+          const tip = state.searchOrder[limit - 1];
+          const tipInset = Math.max(2, Math.floor(cellSize * 0.2));
+          ctx.fillStyle = CONFIG.frontierHead;
+          ctx.fillRect(
+            gridOriginX + tip.c * cellSize + tipInset,
+            gridOriginY + tip.r * cellSize + tipInset,
+            cellSize - tipInset * 2,
+            cellSize - tipInset * 2
+          );
+        }
+      }
+
+      function drawSolutionPath() {
+        const limit = Math.min(state.solutionIndex, state.solutionPath.length);
+        if (limit < 1) return;
+
+        const { gridOriginX, gridOriginY, cellSize } = state;
+        const half = cellSize / 2;
+
+        ctx.save();
+        ctx.strokeStyle = CONFIG.solutionHighlight;
+        ctx.fillStyle = CONFIG.solutionHighlight;
+        ctx.lineWidth = Math.max(4, Math.floor(cellSize * 0.38));
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.shadowColor = CONFIG.solveGlow;
+        ctx.shadowBlur = 8;
+
+        ctx.beginPath();
+        for (let i = 0; i < limit; i++) {
+          const cell = state.solutionPath[i];
+          const cx = gridOriginX + cell.c * cellSize + half;
+          const cy = gridOriginY + cell.r * cellSize + half;
+          if (i === 0) {
+            ctx.moveTo(cx, cy);
+          } else {
+            ctx.lineTo(cx, cy);
+          }
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      function drawDigitalClockBox() {
+        const rect = state.clockPixelRect;
+        if (!rect) return;
+
+        ctx.save();
+
+        // Pure black interior so no maze line ever shows through
+        ctx.fillStyle = CONFIG.bgColor;
+        ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+
+        // Prominent thick slate-blue border (#6A89A7)
+        const borderW = Math.max(5, Math.floor(state.cellSize * 0.28));
+        ctx.strokeStyle = CONFIG.mazePrimary;
+        ctx.lineWidth = borderW;
+        ctx.strokeRect(
+          rect.x + borderW / 2,
+          rect.y + borderW / 2,
+          rect.w - borderW,
+          rect.h - borderW
+        );
+
+        // Render live 12-hour HH:MM using blocky 5x7 bitmap glyphs
+        const timeStr = getCurrentTimeFormatted();
+        const innerPadX = borderW + Math.max(10, rect.w * 0.08);
+        const innerPadY = borderW + Math.max(8, rect.h * 0.14);
+        const availW = Math.max(40, rect.w - innerPadX * 2);
+        const availH = Math.max(24, rect.h - innerPadY * 2);
+
+        // Layout: 4 digits (5 cols each) + 1 colon (3 cols) + gaps
+        const totalUnits = 4 * 5 + 3 + 4 * 1.1;
+        const pixelSize = Math.max(
+          3,
+          Math.min(Math.floor(availW / totalUnits), Math.floor(availH / 7))
+        );
+
+        const gap = Math.max(2, Math.floor(pixelSize * 0.9));
+        const glyphW = pixelSize * 5;
+        const colonW = pixelSize * 3;
+        const totalTextW = glyphW * 4 + colonW + gap * 4;
+        const totalTextH = pixelSize * 7;
+
+        let cursorX = Math.floor(rect.x + (rect.w - totalTextW) / 2);
+        const cursorY = Math.floor(rect.y + (rect.h - totalTextH) / 2);
+
+        ctx.fillStyle = CONFIG.mazePrimary;
+
+        for (let i = 0; i < timeStr.length; i++) {
+          const ch = timeStr[i];
+          const glyph = GLYPHS[ch];
+          if (!glyph) continue;
+
+          const colsInGlyph = glyph[0].length;
+          for (let r = 0; r < glyph.length; r++) {
+            const rowStr = glyph[r];
+            for (let c = 0; c < colsInGlyph; c++) {
+              if (rowStr[c] === '1') {
+                ctx.fillRect(
+                  cursorX + c * pixelSize,
+                  cursorY + r * pixelSize,
+                  pixelSize,
+                  pixelSize
+                );
+              }
+            }
+          }
+
+          cursorX += colsInGlyph * pixelSize + gap;
+        }
+
+        ctx.restore();
+      }
+
+      // =========================================================================
+      // Main Animation Loop
+      // =========================================================================
+      function update(dtMs) {
+        if (state.paused) return;
+
+        if (state.phase === 'BUILDING') {
+          for (let i = 0; i < CONFIG.buildStepsPerFrame; i++) {
+            stepMazeGeneration();
+            if (state.phase !== 'BUILDING') break;
+          }
+        } else if (state.phase === 'PRE_SOLVE') {
+          state.phaseTimer += dtMs;
+          if (state.phaseTimer >= CONFIG.buildStartDelayMs) {
+            const solvedData = computeSolutionData();
+            state.searchOrder = solvedData.searchOrder;
+            state.searchIndex = 1;
+            state.solutionPath = solvedData.solutionPath;
+            state.solutionIndex = 0;
+            state.phase = 'SOLVING';
+            state.phaseTimer = 0;
+          }
+        } else if (state.phase === 'SOLVING') {
+          for (let i = 0; i < CONFIG.solveStepsPerFrame; i++) {
+            if (state.searchIndex < state.searchOrder.length) {
+              state.searchIndex++;
+            } else if (state.solutionIndex < state.solutionPath.length) {
+              state.solutionIndex++;
+            } else {
+              state.phase = 'SOLVED';
+              state.phaseTimer = 0;
+              break;
+            }
+          }
+        } else if (state.phase === 'SOLVED') {
+          state.phaseTimer += dtMs;
+          if (state.phaseTimer >= CONFIG.solvedPauseMs) {
+            createMaze();
+          }
+        }
+      }
+
+      function render() {
+        try {
+          drawMaze();
+          drawDigitalClockBox();
+        } catch (err) {
+          // Safeguard against transient resize/state edge cases
+          ctx.fillStyle = CONFIG.bgColor;
+          ctx.fillRect(0, 0, state.width, state.height);
+        }
+      }
+
+      function loop(timestamp) {
+        if (!state.lastTimestamp) {
+          state.lastTimestamp = timestamp;
+        }
+        const dtMs = Math.min(100, timestamp - state.lastTimestamp);
+        state.lastTimestamp = timestamp;
+
+        update(dtMs);
+        render();
+
+        requestAnimationFrame(loop);
+      }
+
+      // =========================================================================
+      // Event Listeners (Resize, Controls, Keyboard, Activity)
+      // =========================================================================
+      let resizeTimer = null;
+      window.addEventListener('resize', () => {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => {
+          createMaze();
+          render();
+        }, 120);
+      });
+
+      function togglePause() {
+        state.paused = !state.paused;
+        btnPause.textContent = state.paused ? 'Resume' : 'Pause';
+        showToast(state.paused ? 'Screensaver paused' : 'Screensaver resumed');
+        wakeHud();
+      }
+
+      function triggerNewMaze() {
+        createMaze();
+        render();
+        showToast('Building new maze');
+        wakeHud();
+      }
+
+      async function toggleFullscreen() {
+        try {
+          if (!document.fullscreenElement) {
+            await document.documentElement.requestFullscreen();
+            btnFullscreen.textContent = 'Exit Fullscreen';
+          } else {
+            await document.exitFullscreen();
+            btnFullscreen.textContent = 'Fullscreen';
+          }
+        } catch (err) {
+          showToast('Fullscreen unavailable in current view');
+        }
+        wakeHud();
+      }
+
+      btnPause.addEventListener('click', togglePause);
+      btnNew.addEventListener('click', triggerNewMaze);
+      btnFullscreen.addEventListener('click', toggleFullscreen);
+
+      document.addEventListener('fullscreenchange', () => {
+        btnFullscreen.textContent = document.fullscreenElement ? 'Exit Fullscreen' : 'Fullscreen';
+      });
+
+      window.addEventListener('keydown', (e) => {
+        wakeHud();
+        if (e.code === 'Space') {
+          e.preventDefault();
+          togglePause();
+        } else if (e.key === 'n' || e.key === 'N') {
+          triggerNewMaze();
+        } else if (e.key === 'f' || e.key === 'F') {
+          toggleFullscreen();
+        }
+      });
+
+      ['mousemove', 'mousedown', 'touchstart'].forEach((evt) => {
+        window.addEventListener(evt, wakeHud, { passive: true });
+      });
+
+      // Initialize and start loop
+      createMaze();
+      render();
+      wakeHud();
+      requestAnimationFrame(loop);
+    })();
+  </script>
+</body>
+</html>

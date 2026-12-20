@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Word Stream</title>
+<style>
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background-color: #18181a;
+    font-family: system-ui, -apple-system, sans-serif;
+    cursor: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: none; }
+
+  /* Flat, gradient-free status pill that auto-hides */
+  .ui-hint {
+    position: fixed;
+    bottom: 24px;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 8px 16px;
+    border-radius: 4px;
+    background-color: #222225;
+    border: 1px solid #343438;
+    color: #a1a1aa;
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    pointer-events: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    opacity: 1;
+    transition: opacity 1.2s ease-in-out;
+    white-space: nowrap;
+  }
+  .hint-dot { width: 6px; height: 6px; background-color: #2ee57a; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hint" class="ui-hint">
+  <span class="hint-dot"></span>
+  <span>Click / F &mdash; fullscreen &bull; Space &mdash; pause</span>
+</div>
+
+<script>
+(() => {
+  const WORDS = [
+    "PHOSPHOR","TERMINAL","MAINFRAME","SIGNAL","VECTOR","MATRIX","CIRCUIT","PULSE",
+    "BEACON","HORIZON","ECHO","STATIC","ORBIT","VOLTAGE","SYNAPSE","ARCHIVE","CIPHER",
+    "MODEM","RELAY","SPECTRUM","MONOLITH","CASCADE","PRISM","NEBULA","QUARTZ","RADAR",
+    "SOLSTICE","TELEMETRY","VORTEX","ZENITH","ANALOG","BINARY","CATHODE","DATALINK",
+    "ELECTRON","FREQUENCY","GALAXY","HARMONIC","IMPULSE","JUNCTION","KINETIC","LATTICE",
+    "MAGNETAR","NUCLEUS","OCTAVE","PARALLAX","QUANTUM","RESONANCE","SATELLITE",
+    "TRANSISTOR","ULTRASONIC","VELOCITY","WAVELENGTH","XENON","YIELD","ZERO","AMPLIFY",
+    "BROADCAST","CHRONO","DEFLECT","ECLIPSE","FIRMWARE","GRAVITY","HYPERION","IGNITION",
+    "JITTER","KERNEL","LUMEN","MEMORY","NEXUS","OPTICAL","PROTOCOL","QUASAR","ROUTINE",
+    "SILICON","THRUSTER","UPLINK","VAULT","WIDGET","XYLOPHONE"
+  ];
+  const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  const FONT_FAMILY = 'ui-monospace, "SF Mono", Menlo, Consolas, "Courier New", monospace';
+  const FONT_SIZE = 20, ROW_H = 34, SPACING = 9, GLYPH_H = 26;
+
+  // Same palette as the rods screensaver
+  const BG = "#18181a";
+  const BASE = { r: 46, g: 46, b: 50 };          // #2e2e32 resting grey
+  const LOW  = { r: 0, g: 168, b: 84 };          // #00a854 deep green
+  const HIGH = { r: 87, g: 255, b: 150 };        // #57ff96 bright green
+  const COLOR_STEPS = 48;
+
+  const COLORS = [];
+  for (let i = 0; i <= COLOR_STEPS; i++) {
+    const g = i / COLOR_STEPS;
+    const gr = LOW.r + (HIGH.r - LOW.r) * g;
+    const gg = LOW.g + (HIGH.g - LOW.g) * g;
+    const gb = LOW.b + (HIGH.b - LOW.b) * g;
+    COLORS.push(`rgb(${(BASE.r + (gr - BASE.r) * g) | 0},${(BASE.g + (gg - BASE.g) * g) | 0},${(BASE.b + (gb - BASE.b) * g) | 0})`);
+  }
+  const BASE_STR = `rgb(${BASE.r},${BASE.g},${BASE.b})`;
+  const CODES = WORDS.map(w => Uint8Array.from(w, ch => ch.charCodeAt(0) - 65));
+
+  const canvas = document.getElementById("c");
+  const ctx = canvas.getContext("2d", { alpha: false });
+  const hint = document.getElementById("hint");
+
+  let W, H, dpr, cw, rows = [];
+  let dimAtlas, dimSlotPx, dimSlotCss;
+  let paused = false, dirty = true, last = performance.now();
+
+  const mod = (a, n) => ((a % n) + n) % n;
+  const rc = () => (Math.random() * 26) | 0;
+
+  // Shuffled bag so words don't repeat until all have been used
+  let bag = [];
+  const nextWord = () => {
+    if (!bag.length) {
+      bag = CODES.slice();
+      for (let i = bag.length - 1; i > 0; i--) {
+        const j = (Math.random() * (i + 1)) | 0;
+        const t = bag[i]; bag[i] = bag[j]; bag[j] = t;
+      }
+    }
+    return bag.pop();
+  };
+
+  /* ---------- Resting-letter atlas (built once per resize) ---------- */
+  function buildAtlas() {
+    dimSlotPx = Math.ceil(cw * dpr);
+    dimSlotCss = dimSlotPx / dpr;
+    const hPx = Math.ceil(GLYPH_H * dpr);
+    dimAtlas = document.createElement("canvas");
+    dimAtlas.width = dimSlotPx * 26;
+    dimAtlas.height = hPx;
+    const d = dimAtlas.getContext("2d");
+    d.scale(dpr, dpr);
+    d.font = `${FONT_SIZE}px ${FONT_FAMILY}`;
+    d.textAlign = "center";
+    d.textBaseline = "middle";
+    d.fillStyle = BASE_STR;
+    for (let i = 0; i < 26; i++) d.fillText(LETTERS[i], i * dimSlotCss + dimSlotCss / 2, GLYPH_H / 2);
+  }
+
+  /* ---------- Layout ---------- */
+  function setup() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth; H = window.innerHeight;
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+
+    ctx.font = `${FONT_SIZE}px ${FONT_FAMILY}`;
+    cw = ctx.measureText("M").width + SPACING;
+    buildAtlas();
+
+    const visibleCols = Math.ceil(W / cw) + 3;
+    const rowCount = Math.max(4, Math.floor(H / ROW_H));
+    const rowH = H / rowCount;
+    const N = visibleCols * 2;
+    const now = performance.now();
+    rows = [];
+
+    for (let r = 0; r < rowCount; r++) {
+      const chars = new Uint8Array(N);
+      for (let i = 0; i < N; i++) chars[i] = rc();
+      const row = {
+        y: rowH * (r + 0.5),
+        dir: r % 2 === 0 ? 1 : -1,
+        speed: 22 + ((r * 7) % 5) * 6,
+        shift: Math.random() * N * cw,
+        N, chars,
+        lit: new Float32Array(N),
+        flick: new Float32Array(N).fill(1),
+        words: []
+      };
+      const count = Math.max(2, Math.round(N / 100));
+      for (let i = 0; i < count; i++) placeWord(row, now, Math.random() * 9000 + 2000);
+      rows.push(row);
+    }
+    dirty = true;
+  }
+
+  function placeWord(row, now, life) {
+    const text = nextWord(), len = text.length, N = row.N;
+    for (let attempt = 0; attempt < 14; attempt++) {
+      const start = 3 + ((Math.random() * (N - len - 6)) | 0);
+      let free = true;
+      for (const o of row.words) {
+        if (start < o.start + o.len + 6 && o.start < start + len + 6) { free = false; break; }
+      }
+      if (!free) continue;
+      const dec = new Float64Array(len);
+      for (let j = 0; j < len; j++) dec[j] = now + 250 + j * 80 + Math.random() * 120;
+      row.words.push({
+        start, len, text, dec,
+        scr: new Float64Array(len),
+        state: 0,                 // 0 = live, 1 = fading out
+        expireAt: now + life
+      });
+      return;
+    }
+  }
+
+  /* ---------- Update ---------- */
+  function update(now, dt) {
+    const k = 1 - Math.exp(-dt * 7);
+    for (const row of rows) {
+      row.shift += row.dir * row.speed * dt;
+      const { chars, lit, flick, words } = row;
+
+      for (let wi = words.length - 1; wi >= 0; wi--) {
+        const w = words[wi];
+        if (w.state === 0 && now >= w.expireAt) {
+          w.state = 1;
+          placeWord(row, now, 7000 + Math.random() * 7000);
+        }
+        let allDark = true;
+        for (let j = 0; j < w.len; j++) {
+          const idx = w.start + j;
+          let tgt;
+          if (w.state === 1) {
+            tgt = 0;
+            flick[idx] = 1;
+          } else if (now < w.dec[j]) {
+            // Sputtering ignition, like a filament catching
+            tgt = 0.4;
+            if (now > w.scr[j]) { chars[idx] = rc(); w.scr[j] = now + 55; }
+          } else {
+            tgt = 1;
+            chars[idx] = w.text[j];
+            // Occasional brief dip, like an aging filament
+            if (Math.random() < 0.006) flick[idx] = 0.3 + Math.random() * 0.25;
+            else flick[idx] += (1 - flick[idx]) * 0.35;
+          }
+          let l = lit[idx];
+          if (l !== tgt) {
+            l += (tgt - l) * k;
+            if (Math.abs(l - tgt) < 0.01) l = tgt;
+            lit[idx] = l;
+          }
+          if (l > 0.02) allDark = false;
+        }
+        if (w.state === 1 && allDark) {
+          for (let j = 0; j < w.len; j++) { chars[w.start + j] = rc(); lit[w.start + j] = 0; flick[w.start + j] = 1; }
+          words.splice(wi, 1);
+        }
+      }
+    }
+  }
+
+  /* ---------- Draw: flat fills only, no glow, no gradients ---------- */
+  function draw() {
+    ctx.fillStyle = BG;
+    ctx.fillRect(0, 0, W, H);
+
+    const cols = Math.ceil(W / cw);
+    const sh = dimAtlas.height;
+    const dh = sh / dpr;
+    const dOffX = (cw - dimSlotCss) / 2;
+
+    // Pass 1: resting letters
+    for (const row of rows) {
+      const { chars, lit, N } = row;
+      const total = N * cw;
+      const s = mod(row.shift, total);
+      const base = Math.floor(s / cw);
+      const frac = s - base * cw;
+      let i = mod(-1 - base, N);
+      const y = row.y - dh / 2;
+      for (let c = -1; c <= cols + 1; c++) {
+        if (lit[i] <= 0.02) {
+          ctx.drawImage(dimAtlas, chars[i] * dimSlotPx, 0, dimSlotPx, sh,
+                        c * cw + frac + dOffX, y, dimSlotCss, dh);
+        }
+        if (++i === N) i = 0;
+      }
+    }
+
+    // Pass 2: lit letters, amber to yellow
+    ctx.font = `600 ${FONT_SIZE}px ${FONT_FAMILY}`;
+    for (const row of rows) {
+      const { chars, lit, flick, N, words } = row;
+      const total = N * cw;
+      const s = mod(row.shift, total);
+      for (const w of words) {
+        for (let j = 0; j < w.len; j++) {
+          const idx = w.start + j, t = lit[idx];
+          if (t <= 0.02) continue;
+          let x = mod(idx * cw + s, total);
+          if (x > W + cw * 2) { x -= total; if (x < -cw * 2) continue; }
+          const g = Math.min(1, t * flick[idx]);
+          ctx.fillStyle = COLORS[Math.round(g * COLOR_STEPS)];
+          ctx.fillText(LETTERS[chars[idx]], x + cw / 2, row.y);
+        }
+      }
+    }
+  }
+
+  /* ---------- Loop ---------- */
+  function frame(now) {
+    requestAnimationFrame(frame);
+    const elapsed = now - last;
+    if (elapsed < 12) return;
+    last = now;
+    if (paused && !dirty) return;
+    if (!paused) update(now, Math.min(0.05, elapsed / 1000));
+    draw();
+    dirty = false;
+  }
+
+  /* ---------- Controls ---------- */
+  const toggleFS = () => {
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
+    else document.exitFullscreen?.();
+  };
+  window.addEventListener("keydown", (e) => {
+    if (e.code === "Space") { e.preventDefault(); paused = !paused; }
+    else if (e.key.toLowerCase() === "f") toggleFS();
+  });
+  document.addEventListener("click", toggleFS);
+
+  let hintTimer = setTimeout(() => hint.style.opacity = "0", 4000);
+  window.addEventListener("mousemove", () => {
+    hint.style.opacity = "1";
+    clearTimeout(hintTimer);
+    hintTimer = setTimeout(() => hint.style.opacity = "0", 2500);
+  });
+
+  let resizeTimer;
+  window.addEventListener("resize", () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(setup, 150);
+  });
+
+  setup();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

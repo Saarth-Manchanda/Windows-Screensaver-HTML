@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Word Clock</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; cursor: none; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #hint {
+    position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%);
+    font: 12px system-ui, sans-serif; color: #fff; opacity: .4;
+    transition: opacity 1.5s; pointer-events: none; white-space: nowrap;
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hint">Double-click or F: fullscreen</div>
+
+<script>
+(() => {
+  'use strict';
+
+  /* ---------- Config ---------- */
+  const FONT = '"Segoe UI", "Open Sans", system-ui, -apple-system, sans-serif';
+  const WORD_SIZE = 0.03;          // word font size as a fraction of R
+  const READOUT_SIZE = 0.05;       // readout font size as a fraction of R
+  const DIM = 0.22;                // base alpha of non-current words
+  const RINGS = [                  // radius as a fraction of R
+    { n: 12, r: 0.13 },            // hours
+    { n: 60, r: 0.30 },            // minutes
+    { n: 60, r: 0.58 }             // seconds
+  ];
+  const OUTER = 0.80;              // outer extent of rings, in R
+  const TAU = Math.PI * 2;
+
+  /* ---------- Number words ---------- */
+  const ONES = ['zero','one','two','three','four','five','six','seven','eight','nine','ten',
+    'eleven','twelve','thirteen','fourteen','fifteen','sixteen','seventeen','eighteen','nineteen'];
+  const TENS = ['', '', 'twenty', 'thirty', 'forty', 'fifty'];
+  const num = n => n < 20 ? ONES[n] : TENS[(n / 10) | 0] + (n % 10 ? '-' + ONES[n % 10] : '');
+
+  /* ---------- Preallocated words (no per-frame allocation) ---------- */
+  const words = [];
+  RINGS.forEach((ring, ri) => {
+    for (let i = 0; i < ring.n; i++) {
+      const text = ri === 0 ? num(i + 1) : (ri === 1 && i === 0 ? "o'clock" : num(i));
+      words.push({ text, ring: ri, i, n: ring.n, w100: 0, level: 0 });
+    }
+  });
+
+  /* ---------- Canvas ---------- */
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  let W = 0, H = 0, dpr = 1, R = 0, cx = 0, cy = 0, wordSize = 10, readoutSize = 10;
+  const readout = { text: '', w100: 0, maxW100: 0, x: 0 };
+
+  function setupContext() {
+    ctx.font = '400 100px ' + FONT;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.shadowColor = 'rgb(130,190,255)';
+  }
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2); // cap for GPU/memory
+    W = window.innerWidth; H = window.innerHeight;
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    setupContext();
+    for (const w of words) w.w100 = ctx.measureText(w.text).width;
+    readout.maxW100 = ctx.measureText('Twenty-three twenty-three and twenty-three seconds').width;
+    if (readout.text) readout.w100 = ctx.measureText(readout.text).width;
+
+    // Fit rings + readout (worst-case width) on screen, centred together.
+    const readoutR = readout.maxW100 / 100 * READOUT_SIZE;      // in R units
+    const total = OUTER + 0.06 + readoutR + OUTER * 0 + 0.0;    // left ring edge .. readout end
+    const totalWidth = OUTER + 0.06 + readoutR;                 // ring radius + gap + readout
+    R = Math.min(H * 0.46 / OUTER, (W * 0.96) / (OUTER + totalWidth));
+    cy = H / 2;
+    // content spans [cx - OUTER*R, cx + (OUTER+0.06)*R + readoutR*R]; centre it
+    cx = W / 2 - ((0.06 + readoutR) * R) / 2;
+    wordSize = R * WORD_SIZE;
+    readoutSize = R * READOUT_SIZE;
+    readout.x = cx + (OUTER + 0.06) * R;
+  }
+
+  let resizeTimer = 0;
+  const ac = new AbortController();
+  const opts = { signal: ac.signal };
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(resize, 120);
+  }, opts);
+
+  /* ---------- Mouse (hidden cursor, glow only) ---------- */
+  const mouse = { tx: -9999, ty: -9999, x: -9999, y: -9999, s: 0, ts: 0, seen: false };
+  window.addEventListener('pointermove', e => {
+    mouse.tx = e.clientX; mouse.ty = e.clientY; mouse.ts = 1;
+    if (!mouse.seen) { mouse.x = e.clientX; mouse.y = e.clientY; mouse.seen = true; }
+  }, { ...opts, passive: true });
+  document.documentElement.addEventListener('pointerleave', () => { mouse.ts = 0; }, opts);
+
+  function toggleFullscreen() {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen();
+  }
+  window.addEventListener('keydown', e => { if (e.key.toLowerCase() === 'f') toggleFullscreen(); }, opts);
+  window.addEventListener('dblclick', toggleFullscreen, opts);
+
+  /* ---------- Time ---------- */
+  const date = new Date();
+  const val = [0, 0, 0];
+  let lastSec = -1;
+
+  function updateReadout(h12, m, s) {
+    const hw = num(h12);
+    readout.text = hw[0].toUpperCase() + hw.slice(1) + ' ' + (m === 0 ? "o'clock" : num(m)) +
+      ' and ' + num(s) + (s === 1 ? ' second' : ' seconds');
+    ctx.font = '400 100px ' + FONT;
+    readout.w100 = ctx.measureText(readout.text).width;
+  }
+
+  /* ---------- Render loop ---------- */
+  let raf = 0, last = 0;
+
+  function frame(ts) {
+    raf = requestAnimationFrame(frame);
+    const dt = Math.min(0.1, (ts - last) / 1000 || 0.016);
+    last = ts;
+
+    date.setTime(Date.now());
+    const h = date.getHours(), m = date.getMinutes(), s = date.getSeconds();
+    const vS = s + date.getMilliseconds() / 1000;
+    const vM = m + vS / 60;
+    const h12 = h % 12 || 12;
+    val[0] = (h12 - 1) + vM / 60; val[1] = vM; val[2] = vS;
+    const cur0 = h12 - 1, cur1 = 12 + m, cur2 = 72 + s;
+    if (s !== lastSec) { lastSec = s; updateReadout(h12, m, s); }
+
+    // mouse smoothing
+    mouse.x += (mouse.tx - mouse.x) * (1 - Math.exp(-dt * 10));
+    mouse.y += (mouse.ty - mouse.y) * (1 - Math.exp(-dt * 10));
+    mouse.s += (mouse.ts - mouse.s) * (1 - Math.exp(-dt * 4));
+    const glowR = Math.max(150, R * 0.3), glowR2 = glowR * glowR;
+    const glowOn = mouse.s > 0.01;
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    const lvlK = 1 - Math.exp(-dt * 9);
+    const k = wordSize / 100 * dpr;
+    let fill = '';
+    for (let g = 0; g < words.length; g++) {
+      const wd = words[g];
+      const ang = ((wd.i + 0.5 - val[wd.ring]) / wd.n) * TAU;
+      const rr = RINGS[wd.ring].r * R;
+      const ca = Math.cos(ang), sa = Math.sin(ang);
+      const x = cx + rr * ca, y = cy + rr * sa;
+
+      const isCur = g === cur0 || g === cur1 || g === cur2;
+      wd.level += ((isCur ? 1 : 0) - wd.level) * lvlK;
+      let a = DIM + (1 - DIM) * wd.level;
+
+      let glow = 0;
+      if (glowOn) {
+        const half = wd.w100 * wordSize / 200;
+        const dx = x + ca * half - mouse.x, dy = y + sa * half - mouse.y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < glowR2) { const f = 1 - Math.sqrt(d2) / glowR; glow = f * f * mouse.s; }
+      }
+      if (glow > 0.03) {
+        if (fill !== 'g') { ctx.fillStyle = '#cfe3ff'; fill = 'g'; }
+        a = Math.min(1, a + glow * 0.6);
+        ctx.shadowBlur = 12 * glow * dpr;
+      } else {
+        if (fill !== 'w') { ctx.fillStyle = '#fff'; fill = 'w'; }
+        ctx.shadowBlur = 0;
+      }
+      ctx.globalAlpha = a;
+      ctx.setTransform(ca * k, sa * k, -sa * k, ca * k, x * dpr, y * dpr);
+      ctx.fillText(wd.text, 0, 0);
+    }
+
+    // readout sentence
+    ctx.shadowBlur = 0;
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#fff';
+    const rk = readoutSize / 100 * dpr;
+    ctx.setTransform(rk, 0, 0, rk, readout.x * dpr, cy * dpr);
+    ctx.fillText(readout.text, 0, 0);
+  }
+
+  /* ---------- Lifecycle / resource management ---------- */
+  function start() { if (!raf) { last = performance.now(); raf = requestAnimationFrame(frame); } }
+  function stop() { if (raf) { cancelAnimationFrame(raf); raf = 0; } }
+  document.addEventListener('visibilitychange', () => { document.hidden ? stop() : start(); }, opts);
+  window.addEventListener('pagehide', () => { stop(); ac.abort(); clearTimeout(resizeTimer); }, { once: true });
+
+  resize();
+  start();
+
+  const hint = document.getElementById('hint');
+  setTimeout(() => { hint.style.opacity = 0; setTimeout(() => hint.remove(), 1800); }, 5000);
+})();
+</script>
+</body>
+</html>
